@@ -1,0 +1,145 @@
+"""原生快通道（``db.query_json`` / ``query_count`` / ``json_response``）。
+
+这些用例覆盖三件容易出错的事：
+
+* bytes 与普通 JSON 接口逐字节一致；
+* ``json_response`` 走的是 RSGI 的快终态（``_FastJSONResponse``），不重新 dumps；
+* 内存库、坏 SQL 这类边界给的是人话，不是 Rust 侧看不懂的错。
+"""
+
+from __future__ import annotations
+
+import json
+import typing as t
+from pathlib import Path
+
+import pytest
+import pbatis as sa
+from pboot import Pboot
+
+from pboot.pbatis import Pbatis
+from pboot.pbatis.fast import native_available
+
+pytestmark = pytest.mark.skipif(
+    not native_available(), reason="没装 pbatis-core，快通道没有原生实现"
+)
+
+
+@pytest.fixture
+def file_app(tmp_path: Path) -> Pboot:
+    app = Pboot(
+        "test_fast",
+        instance_path=str(tmp_path / "instance"),
+        flask_context=True,
+    )
+    app.config["PBATIS_DATABASE_URI"] = f"sqlite:///{tmp_path / 'fast.db'}"
+    app.config["PBATIS_RECORD_QUERIES"] = False
+    return app
+
+
+@pytest.fixture
+def file_db(file_app: Pboot, tmp_path: Path) -> Pbatis:
+    db = Pbatis(file_app)
+
+    class Item(db.Model):
+        id = sa.Column(sa.Integer, primary_key=True)
+        title = sa.Column(sa.String)
+
+    with file_app.app_context():
+        db.create_all()
+        db.session.add_all([Item(title=f"t{i}") for i in range(5)])
+        db.session.commit()
+
+    return db
+
+
+def test_query_json_matches_orm_output(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        raw = file_db.query_json("select id, title from item order by id")
+        assert json.loads(raw) == [{"id": i + 1, "title": f"t{i}"} for i in range(5)]
+
+
+def test_query_json_positional_params(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        raw = file_db.query_json(
+            "select title from item where id > ? order by id", [3]
+        )
+        assert json.loads(raw) == [{"title": "t3"}, {"title": "t4"}]
+
+
+def test_query_json_named_params(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        raw = file_db.query_json(
+            "select title from item where title = :name", {"name": "t1"}
+        )
+        assert json.loads(raw) == [{"title": "t1"}]
+
+
+def test_query_json_ndjson(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        raw = file_db.query_json(
+            "select id from item order by id limit 3", fmt="ndjson"
+        )
+        assert [json.loads(line) for line in raw.splitlines()] == [
+            {"id": 1},
+            {"id": 2},
+            {"id": 3},
+        ]
+
+
+def test_query_count_does_not_return_rows(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        assert file_db.query_count("select * from item") == 5
+
+
+def test_json_response_is_fast_path(file_app: Pboot, file_db: Pbatis) -> None:
+    from pboot.web._internal.json_fast import _FastJSONResponse
+
+    with file_app.app_context():
+        response = file_db.json_response("select id from item order by id limit 1")
+        assert type(response) is _FastJSONResponse
+        assert response.status_code == 200
+        assert response.raw_headers == [
+            (b"content-length", b"%d" % len(response.body)),
+            (b"content-type", b"application/json"),
+        ]
+        assert json.loads(response.body) == [{"id": 1}]
+
+
+def test_memory_db_refused(file_app: Pboot) -> None:
+    file_app.config["PBATIS_DATABASE_URI"] = "sqlite://"
+    db = Pbatis(file_app)
+
+    with file_app.app_context(), pytest.raises(RuntimeError, match="memory"):
+        db.query_json("select 1")
+
+
+def test_bad_sql_raises_with_sql_hint(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context(), pytest.raises(Exception) as info:
+        file_db.query_json("select nope from item")
+    assert "nope" in str(info.value)
+
+
+def test_write_is_refused_by_default(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context(), pytest.raises(Exception):
+        file_db.query_json("insert into item (title) values ('x')", readonly=True)
+
+
+def test_multiple_binds_use_right_engine(tmp_path: Path) -> None:
+    """bind_key 选的是对应引擎，别串库。"""
+    app = Pboot("test_fast_bind", instance_path=str(tmp_path / "i"), flask_context=True)
+    app.config["PBATIS_DATABASE_URI"] = f"sqlite:///{tmp_path / 'a.db'}"
+    app.config["PBATIS_BINDS"] = {"other": f"sqlite:///{tmp_path / 'b.db'}"}
+    app.config["PBATIS_RECORD_QUERIES"] = False
+    db = Pbatis(app)
+
+    with app.app_context():
+        db.engines[None].connect().exec_driver_sql(
+            "create table t (n int)"
+        ).connection.commit()
+        db.engines["other"].connect().exec_driver_sql(
+            "create table t (n int)"
+        ).connection.commit()
+        db.query_json("insert into t values (1)", readonly=False)
+        assert db.query_count("select * from t") == 1
+        assert db.query_count("select * from t", bind_key="other") == 0

@@ -1053,6 +1053,75 @@ class Pbatis:
 
         return _stream(self.session, statement, dto_class, batch=batch)
 
+    def query_json(
+        self,
+        sql: str,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+        readonly: bool = True,
+        fmt: str = "json",
+    ) -> bytes:
+        """走原生快通道执行只读 SQL，直接拿 JSON bytes。
+
+        整段在 ``pbatis-core``（Rust 扩展）里完成，不构造 ``Row``、不进 Python
+        对象，比 ``session.execute()`` 再序列化快一个量级。SQL 是字符串，参数
+        用 ``?`` 位置式（序列）或 ``:name`` 命名式（dict）。
+
+        .. code-block:: python
+
+            raw = db.query_json("select id, name from todo where id > ?", [10])
+
+        :param bind_key: 多库时选引擎，默认引擎传 ``None``。
+        :param readonly: 默认为真；置假才允许写（这条路上没有事务）。
+        :param fmt: ``"json"``（对象数组）或 ``"ndjson"``（每行一个对象）。
+        """
+        from .fast import query_json as _query_json
+
+        return _query_json(
+            self, sql, params, bind_key=bind_key, readonly=readonly, fmt=fmt
+        )
+
+    def query_count(
+        self,
+        sql: str,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+        readonly: bool = True,
+    ) -> int:
+        """同 :meth:`query_json`，但只返回行数。"""
+        from .fast import query_count as _query_count
+
+        return _query_count(
+            self, sql, params, bind_key=bind_key, readonly=readonly
+        )
+
+    def json_response(
+        self,
+        sql: str,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+        status_code: int = 200,
+    ) -> t.Any:
+        """查询并直接给出响应对象，视图里 ``return`` 即可。
+
+        body 是原生侧写好的 JSON bytes，RSGI 下由服务端补 content-length、
+        一次 FFI 写出，Python 侧不经 ``json.dumps``。
+
+        .. code-block:: python
+
+            @app.get("/todo")
+            def todo():
+                return db.json_response("select id, name from todo order by id")
+        """
+        from .fast import json_response as _json_response
+
+        return _json_response(
+            self, sql, params, bind_key=bind_key, status_code=status_code
+        )
+
     def __getattr__(self, name: str) -> t.Any:
         if name == "relation":
             return self._relation

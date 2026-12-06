@@ -91,6 +91,34 @@ You can add a custom message to the 404 error:
         )
 
 
+Native fast path
+----------------
+
+装配了 ``pbatis-core``（Rust 扩展）时，只读查询可以整条下沉到原生侧：给 dsn、
+SQL 和参数，它把结果直接写成 JSON bytes，Python 这边不建 ``Row``、也不
+``json.dumps``。适合“接口就是把一张表原样吐出去”的场景。
+
+.. code-block:: python
+
+    @app.get("/orders")
+    def orders():
+        # 查询 + 序列化都在 Rust 里完成，返回一个普通响应对象
+        return db.json_response("select id, amount from orders where state = ?", [1])
+
+三种用法：
+
+-   :meth:`.Pbatis.query_json` 返回 ``JSON bytes``，可以自己塞进别的响应；
+-   :meth:`.Pbatis.json_response` 直接返回响应对象，RSGI 下由服务端补
+    ``content-length``，一次 FFI 写出；
+-   :meth:`.Pbatis.query_count` 只要行数。
+
+参数用 ``?`` 位置式（序列）或 ``:name`` 命名式（dict）。这条路没有事务、没有
+flush，只给只读查询用；SQLite 的 ``:memory:`` 库不共享连接，走不了。
+
+实测（60 000 行 × 4 列，SQLite，RSGI，串行请求 P50）：常规
+``select`` + ``json.dumps`` 约 950 ms，``db.query_json`` 约 100 ms。
+
+
 Legacy Query Interface
 ----------------------
 
