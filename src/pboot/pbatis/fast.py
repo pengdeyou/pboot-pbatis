@@ -22,11 +22,18 @@ JSON bytes 返回。
 
 from __future__ import annotations
 
+import threading
 import typing as t
 
 from .extension import Pbatis
 
-__all__ = ["native_available", "query_json", "query_count", "json_response"]
+__all__ = [
+    "native_available",
+    "query_json",
+    "query_count",
+    "json_response",
+    "close_pools",
+]
 
 
 def native_available() -> bool:
@@ -57,6 +64,43 @@ def _core() -> t.Any:
     return core
 
 
+#: 池按 (dsn, readonly, max_size) 缓存；进程内共享，fork 后由扩展自己清空连接。
+_POOLS: dict[tuple[str, bool, int], t.Any] = {}
+_POOLS_LOCK = threading.Lock()
+
+
+def _pool_settings() -> tuple[bool, int]:
+    """从应用配置读池开关与大小，没有应用上下文就按默认（开、8 条）。"""
+    try:
+        from pboot import current_app, has_app_context
+    except ImportError:  # pragma: no cover - 只装了 pboot.pbatis 的极端情况
+        return True, 8
+    if not has_app_context():
+        return True, 8
+    config = current_app.config
+    return (
+        bool(config.get("PBATIS_FAST_POOL", True)),
+        max(1, int(config.get("PBATIS_FAST_POOL_SIZE", 8))),
+    )
+
+
+def _pool_for(dsn: str, readonly: bool, size: int) -> t.Any:
+    key = (dsn, readonly, size)
+    with _POOLS_LOCK:
+        pool = _POOLS.get(key)
+        if pool is None:
+            from pbatis.core import Pool
+
+            pool = _POOLS[key] = Pool(dsn, max_size=size, readonly=readonly)
+        return pool
+
+
+def close_pools() -> None:
+    """丢掉所有池（改配置、测试收尾时用）。池里的连接随对象释放关闭。"""
+    with _POOLS_LOCK:
+        _POOLS.clear()
+
+
 def query_json(
     db: Pbatis,
     sql: str,
@@ -65,12 +109,20 @@ def query_json(
     bind_key: str | None = None,
     readonly: bool = True,
     fmt: str = "json",
+    pool: bool | None = None,
 ) -> bytes:
-    """执行只读查询，返回 JSON bytes（``fmt="ndjson"`` 时每行一个对象）。"""
-    core = _core()
-    return core.query_json(
-        _dsn_of(db.engines[bind_key]), sql, params, fmt=fmt, readonly=readonly
-    )
+    """执行只读查询，返回 JSON bytes（``fmt="ndjson"`` 时每行一个对象）。
+
+    默认走连接池：同一 dsn 的连接复用，小查询省掉每次建连的开销。
+    ``pool=False`` 或配置 ``PBATIS_FAST_POOL = False`` 时，一次查询一条连接。
+    """
+    dsn = _dsn_of(db.engines[bind_key])
+    pooled, size = _pool_settings()
+    if pool is not None:
+        pooled = pool
+    if pooled:
+        return _pool_for(dsn, readonly, size).query_json(sql, params, fmt=fmt)
+    return _core().query_json(dsn, sql, params, fmt=fmt, readonly=readonly)
 
 
 def query_count(
@@ -81,9 +133,12 @@ def query_count(
     bind_key: str | None = None,
     readonly: bool = True,
 ) -> int:
-    """只要行数，不把结果带回 Python。"""
-    core = _core()
-    return core.query_count(_dsn_of(db.engines[bind_key]), sql, params, readonly=readonly)
+    """只要行数，不把结果带回 Python。走同一条池。"""
+    dsn = _dsn_of(db.engines[bind_key])
+    pooled, size = _pool_settings()
+    if pooled:
+        return _pool_for(dsn, readonly, size).query_count(sql, params)
+    return _core().query_count(dsn, sql, params, readonly=readonly)
 
 
 def json_response(

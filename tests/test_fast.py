@@ -143,3 +143,39 @@ def test_multiple_binds_use_right_engine(tmp_path: Path) -> None:
         db.query_json("insert into t values (1)", readonly=False)
         assert db.query_count("select * from t") == 1
         assert db.query_count("select * from t", bind_key="other") == 0
+
+def test_pool_is_reused_and_can_be_bypassed(file_app: Pboot, file_db: Pbatis) -> None:
+    from pboot.pbatis import fast
+
+    with file_app.app_context():
+        fast.close_pools()
+        file_db.query_json("select 1")
+        first = dict(fast._POOLS)
+        file_db.query_json("select 2")
+        assert dict(fast._POOLS) == first  # 第二次没新建池
+
+        file_db.query_json("select 3", pool=False)  # 绕过池也能跑
+        assert dict(fast._POOLS) == first
+
+        fast.close_pools()
+        assert fast._POOLS == {}
+
+
+def test_config_can_disable_pool(file_app: Pboot, file_db: Pbatis) -> None:
+    """配置关掉池后，查询仍能跑，但不再建池。"""
+    from pboot.pbatis import fast
+
+    file_app.config["PBATIS_FAST_POOL"] = False
+    with file_app.app_context():
+        fast.close_pools()
+        assert json.loads(file_db.query_json("select id from item limit 1")) == [{"id": 1}]
+        assert fast._POOLS == {}
+
+
+def test_missing_database_file_says_so(file_app: Pboot, tmp_path: Path) -> None:
+    """文件库不存在时，报错要点明路径，别只给一句 unable to open。"""
+    file_app.config["PBATIS_DATABASE_URI"] = f"sqlite:///{tmp_path / 'nope.db'}"
+    db = Pbatis(file_app)
+
+    with file_app.app_context(), pytest.raises(RuntimeError, match="nope.db"):
+        db.query_json("select 1")

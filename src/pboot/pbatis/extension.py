@@ -1061,6 +1061,7 @@ class Pbatis:
         bind_key: str | None = None,
         readonly: bool = True,
         fmt: str = "json",
+        pool: bool | None = None,
     ) -> bytes:
         """走原生快通道执行只读 SQL，直接拿 JSON bytes。
 
@@ -1075,11 +1076,19 @@ class Pbatis:
         :param bind_key: 多库时选引擎，默认引擎传 ``None``。
         :param readonly: 默认为真；置假才允许写（这条路上没有事务）。
         :param fmt: ``"json"``（对象数组）或 ``"ndjson"``（每行一个对象）。
+        :param pool: 默认按配置走连接池（``PBATIS_FAST_POOL`` / 
+            ``PBATIS_FAST_POOL_SIZE``）；``False`` 强制一次查询一条连接。
         """
         from .fast import query_json as _query_json
 
         return _query_json(
-            self, sql, params, bind_key=bind_key, readonly=readonly, fmt=fmt
+            self,
+            sql,
+            params,
+            bind_key=bind_key,
+            readonly=readonly,
+            fmt=fmt,
+            pool=pool,
         )
 
     def query_count(

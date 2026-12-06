@@ -1,6 +1,15 @@
 变更记录
 ==========
 
+Version 1.0.2
+-------------
+
+- 快通道默认走连接池：同一 dsn 复用连接（``PBATIS_FAST_POOL`` 开关、
+  ``PBATIS_FAST_POOL_SIZE`` 默认 8），``db.query_json(..., pool=False)`` 可单次绕过。
+  小查询实测 P50：SQLite 425 µs → 60 µs、PostgreSQL 57 ms → 10 ms、
+  MySQL 38 ms → 6 ms。
+- ``fast.close_pools()`` 可在改配置或测试收尾时丢掉全部池。
+
 Version 1.0.1
 -------------
 

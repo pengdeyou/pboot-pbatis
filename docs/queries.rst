@@ -118,6 +118,11 @@ flush，只给只读查询用；SQLite 的 ``:memory:`` 库不共享连接，走
 实测（60 000 行 × 4 列，SQLite，RSGI，串行请求 P50）：常规
 ``select`` + ``json.dumps`` 约 950 ms，``db.query_json`` 约 100 ms。
 
+快通道默认走连接池，同一 dsn 的连接复用，小查询不用每次建连。配置项：
+``PBATIS_FAST_POOL``（默认开）、``PBATIS_FAST_POOL_SIZE``（默认 8）；单次绕过用
+``db.query_json(sql, pool=False)``。小查询实测 P50：SQLite 425 µs → 60 µs、
+PostgreSQL 57 ms → 10 ms、MySQL 38 ms → 6 ms。
+
 
 Legacy Query Interface
 ----------------------
