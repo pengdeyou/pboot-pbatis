@@ -41,7 +41,17 @@ def dtos(
     *,
     batch: int | None = None,
 ) -> list[_T]:
-    """执行查询并把所有行装进 ``dto_class``，返回列表。"""
+    """执行查询并把所有行装进 ``dto_class``，返回列表。
+
+    不分批时优先用 ``Session.dtos()``（pbatis 1.2 起提供）：它直接在连接上取值，
+    不逐行构造 ``Row`` 再丢掉。旧版 pbatis 没有这个方法，退回
+    ``execute().all()`` 再映射。
+    """
+    if batch is None:
+        fast = getattr(session, "dtos", None)
+        if fast is not None:
+            return fast(statement, dto_class)
+
     result = _execute(session, statement, batch)
 
     try:
