@@ -16,7 +16,7 @@ pboot-pbatis does not change how Pbatis works or is used. See the
 documentation here will only cover setting up the extension, not how to use Pbatis.
 
 .. _Pbatis: https://www.pbatis.org/
-.. _Pboot: https://pboot.palletsprojects.com/
+.. _Pboot: https://gitee.com/pboot-org/pboot
 .. _Pbatis documentation: https://docs.pbatis.org/
 
 

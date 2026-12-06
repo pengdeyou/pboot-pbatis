@@ -29,6 +29,7 @@ from .session import Session
 from .table import _Table
 
 _O = t.TypeVar("_O", bound=object)  # Based on pbatis.orm._typing.py
+_T = t.TypeVar("_T")
 
 
 # Type accepted for model_class argument
@@ -1004,6 +1005,53 @@ class Pbatis:
         self._set_rel_query(kwargs)
         f = sa_orm.relationship
         return f(*args, **kwargs)
+
+    def dtos(
+        self,
+        statement: sa.sql.Select[t.Any],
+        dto_class: type[_T],
+        *,
+        batch: int | None = None,
+    ) -> list[_T]:
+        """执行只读查询，把行装进 ``@dto`` 类，不构造 ORM 实例。
+
+        :param statement: 只选列的 ``select``（不要 ``select(Model)``）。
+        :param dto_class: ``@dto`` 装饰过的类。
+        :param batch: 给驱动的 ``yield_per`` 批大小，一般不填。
+
+        .. code-block:: python
+
+            @dto
+            class UserOut:
+                id: int
+                name: str
+
+            rows = db.dtos(select(User.id, User.name), UserOut)
+        """
+        from .stream import dtos as _dtos
+
+        return _dtos(self.session, statement, dto_class, batch=batch)
+
+    def stream(
+        self,
+        statement: sa.sql.Select[t.Any],
+        dto_class: type[_T] | None = None,
+        *,
+        batch: int = 1000,
+    ) -> t.Iterator[list[_T]]:
+        """分批取行，适合导出、报表和批处理。
+
+        不给 ``dto_class`` 时每批是原始元组；给了就映射成该类的对象。
+        内存占用与 ``batch`` 成正比，与结果集总行数无关。
+
+        .. code-block:: python
+
+            for page in db.stream(select(User.id, User.name), batch=500):
+                handle(page)
+        """
+        from .stream import stream as _stream
+
+        return _stream(self.session, statement, dto_class, batch=batch)
 
     def __getattr__(self, name: str) -> t.Any:
         if name == "relation":

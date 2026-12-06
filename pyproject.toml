@@ -56,11 +56,10 @@ typing = [
 ]
 
 [project.urls]
-Donate = "https://palletsprojects.com/donate"
 Documentation = "https://gitee.com/pboot-org/pboot-pbatis"
 Changes = "https://gitee.com/pboot-org/pboot-pbatis/blob/main/CHANGES.rst"
 Source = "https://gitee.com/pboot-org/pboot-pbatis"
-Chat = "https://discord.gg/pallets"
+Issues = "https://gitee.com/pboot-org/pboot-pbatis/issues"
 
 [build-system]
 requires = ["hatchling"]

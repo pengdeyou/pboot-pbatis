@@ -13,7 +13,7 @@ of the following resources for questions about using pboot-pbatis or
 issues with your own code:
 
 -   The ``#get-help`` channel on our Discord chat:
-    https://discord.gg/pallets
+    https://gitee.com/pboot-org/pboot-pbatis/issues
 -   The mailing list pboot@python.org for long term discussion or larger
     issues.
 -   Ask on `Stack Overflow`_. Search with Google first using:
@@ -124,7 +124,7 @@ First time setup
 .. _username: https://docs.github.com/en/github/using-git/setting-your-username-in-git
 .. _email: https://docs.github.com/en/github/setting-up-and-managing-your-github-user-account/setting-your-commit-email-address
 .. _GitHub account: https://github.com/join
-.. _Fork: https://github.com/pallets-eco/flask-sqlalchemy/fork
+.. _Fork: https://gitee.com/pboot-org/pboot-pbatis/repository/fork
 .. _Clone: https://docs.github.com/en/github/getting-started-with-github/fork-a-repo#step-2-create-a-local-clone-of-your-fork
 
 

@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import typing as t
 
+from .dto import DTO
+from .dto import dto
 from .extension import Pbatis
 
 __all__ = [
+    "DTO",
     "Pbatis",
+    "dto",
 ]
 
 
