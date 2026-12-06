@@ -1,6 +1,14 @@
 变更记录
 ==========
 
+Version 1.0.1
+-------------
+
+- 原生快通道：``db.query_json()`` 把只读查询整条下沉到 ``pbatis-core``，
+  直接拿 JSON bytes；``db.json_response()`` 直接返回响应对象，RSGI 下由服务端
+  补 content-length，Python 侧不 ``json.dumps``；``db.query_count()`` 只要行数。
+  60000 行 × 4 列实测：P50 从约 950 ms 降到约 100 ms。
+
 Version 1.0.0
 -------------
 
@@ -11,9 +19,5 @@ Version 1.0.0
   不构造 ORM 实例；``db.stream(stmt, Dto, batch=500)`` 分批拉取，用于导出与大报表。
 - DTO 实现优先使用 ``pbatis.dto``（pbatis 1.2 起提供），旧版 pbatis 自动退回
   本仓自带的等价实现，不强依赖新版本。
-- 原生快通道：``db.query_json()`` 把只读查询整条下沉到 ``pbatis-core``，
-  直接拿 JSON bytes；``db.json_response()`` 直接返回响应对象，RSGI 下由服务端
-  补 content-length，Python 侧不 ``json.dumps``；``db.query_count()`` 只要行数。
-  60000 行 × 4 列实测：P50 从约 950 ms 降到约 100 ms。
 
 从 1.0.0 起只记录 pboot 自身的变更。
