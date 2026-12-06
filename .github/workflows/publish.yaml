@@ -35,6 +35,8 @@ jobs:
           ls -l dist/
           python -m pip install --upgrade twine
           python -m twine check dist/*
-      - uses: pypa/gh-action-pypi-publish@76f52bc884231f62b9a034ebfe128415bbaabdfc # v1.12.2
+      # hatchling 1.33 起产出 Metadata-Version 2.5，v1.12.2 镜像里的 twine 还不认，
+      # 换成 release/v1（跟随最新 twine）
+      - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: "dist/"
