@@ -174,13 +174,45 @@ Python 侧做，Rust 一行不用改：
 能走这条路的范围就是「能编成单条 SELECT 的那部分」：``where`` / ``join`` /
 ``order_by`` / ``limit`` + ``offset`` / ``group_by`` / ``having`` / ``distinct`` /
 子查询 / ``union`` / ``in_`` 都可以。走不了的是只有 session 才做的事——关系装配
-（``selectinload`` 这类）、身份映射、``TypeDecorator``、ORM 事件，以及写操作（写请
-用 ``db.execute`` / ``db.transaction``）。
+（``selectinload`` 这类）、身份映射、``TypeDecorator``、ORM 事件。
+
+写语句也走同一条通道：``db.execute`` / ``db.execute_many`` 以及
+``db.transaction()`` 里的 ``tx.execute`` / ``tx.execute_many`` 都直接吃
+``insert(...)`` / ``update(...)`` / ``delete(...)``：
+
+.. code-block:: python
+
+    db.execute(insert(Todo).values(title="写一版文档"))
+
+    stmt = insert(Todo).values(title=bindparam("t"), done=bindparam("d"))
+    db.execute_many(stmt, [{"t": "a", "d": 0}, {"t": "b", "d": 1}])
+
+    with db.transaction() as tx:
+        tx.execute(insert(Todo).values(title="同一事务里"))
+        tx.execute(update(Todo).where(Todo.id == 1).values(done=1))
+
+写语句一律按 executemany 风格编译，PostgreSQL 因此不会带上 ``RETURNING``；值按
+占位符顺序排好后走同一条原生通道，返回影响行数。语句里写了值的直接执行，传 dict
+的按模板取值——少参数会报出缺的是哪几个，空列表直接 ``ValueError``，非 dict 报
+「要是 dict」，把 ``select(...)`` 传进来会明确拒绝。
+
+两个和 session 不一样的地方，得记住：
+
+-  ``default=`` 的列会在这里补上（标量直接取，``lambda: 42`` 这类按 0 参试一次；
+  ``lambda ctx: ctx.get_current_parameters()`` 这种需要上下文的不补，报错让你改用
+  ``server_default``）。显式传 ``None`` 的列保持 ``NULL``，不拿默认值覆盖。
+-  ``onupdate`` 不会自动生效——写路径不经过 session，谁更新由 SQL 自己说。要审计
+  时间就在 ``values(...)`` 里显式写，或者交给数据库的 ``ON UPDATE``。
+
+写语句的编译缓存同样按语句结构命中：``values(title="a")`` 与 ``values(title="two")``
+共用一条形状，各取各的值，命中后约 10µs。
 
 参数类型照常传：``datetime`` / ``date`` / ``time`` / ``Decimal`` / ``UUID`` 都可以
 直接放进表达式，绑定层会转成文本、由方言按列类型解析；PostgreSQL 的 ``numeric``
 （金额）也支持 ``int`` / ``float`` / ``Decimal`` 直绑，不必再在 SQL 里写
-``$1::text::numeric``。
+``$1::text::numeric``。日期转文本用的是 SQL 写法（``2026-01-03 10:30:00.000000``），
+和 SQLite 里 SQLAlchemy 的存法一致——用 ``isoformat()`` 那种 ``T`` 分隔会让字符串
+比较得出的 ``>=`` 结论偏小，边界那一行会被静默漏掉。
 
 方言与占位符：SQLite 和 MySQL 用 ``?``，PostgreSQL 用 ``$1, $2 …``（借 asyncpg 的
 编译器生成，但去掉了它的类型 cast，让服务端按列推断，避免把 BIGINT 的值悄悄窄化成

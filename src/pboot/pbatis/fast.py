@@ -21,6 +21,13 @@ JSON bytes 返回。
 * :func:`transaction` 借一条连接开事务，``with`` 块正常结束提交、抛异常回滚。
   事务里可以接着执行写和查询，看到的都是自己未提交的数据。
 
+这三条同样吃 ORM 语句：``insert(...)`` / ``update(...)`` / ``delete(...)`` 先编成
+SQL 加位置参数，``execute_many`` 还可以配一个不带值的模板语句加一串 dict。写语句
+一律按 executemany 风格编译，PG 因此不会带上 ``RETURNING``。INSERT 里没写、又带
+``default=`` 的列会把默认值补进占位符（标量直接取；可调用对象按无参调一次，非要
+执行上下文的就报错）。session 的 ``onupdate``、ORM 事件与身份映射不会发生——写什么
+就是什么。
+
 约束：
 
 * 写与事务走**读写池**（同一 dsn 的另一只池，读写互不挤占），
@@ -40,6 +47,8 @@ import typing as t
 
 from .extension import Pbatis
 from .sqlcompile import compile_statement
+from .sqlcompile import compile_write_many
+from .sqlcompile import is_write
 from .sqlcompile import Statement
 
 __all__ = [
@@ -92,6 +101,18 @@ def _split(
     if isinstance(sql, str):
         return sql, params
     return compile_statement(_dialect_of(db, bind_key), sql, params)
+
+
+def _split_write(
+    db: Pbatis, sql: str | Statement, params: t.Any, bind_key: str | None
+) -> tuple[str, t.Any]:
+    """同 :func:`_split`，但拦住查询语句——写入口不跑 SELECT。"""
+    if not isinstance(sql, str) and not is_write(sql):
+        raise TypeError(
+            "这条入口只执行写语句（insert / update / delete）或 SQL 字符串；"
+            "查询请用 query_json / query_count / rows_response"
+        )
+    return _split(db, sql, params, bind_key)
 
 
 #: 池按 (dsn, readonly, max_size) 缓存；读写各一只，进程内共享，
@@ -190,28 +211,51 @@ def _write_pool(db: Pbatis, bind_key: str | None) -> t.Any:
 
 
 def execute(
-    db: Pbatis, sql: str, params: t.Any = None, *, bind_key: str | None = None
+    db: Pbatis,
+    sql: str | Statement,
+    params: t.Any = None,
+    *,
+    bind_key: str | None = None,
 ) -> int:
     """执行一条写语句（INSERT / UPDATE / DELETE / DDL），返回影响行数。
 
-    DDL 返回 0。跑在读写池上，自动提交；要成组提交请用 :func:`transaction`。
+    给 SQL 字符串就走字符串；给 ``insert(...)`` / ``update(...)`` / ``delete(...)``
+    就先编成 SQL 加位置参数。DDL 返回 0。跑在读写池上，自动提交；要成组提交请用
+    :func:`transaction`。
 
     .. code-block:: python
 
-        n = db.execute("update todo set done = 1 where id = ?", [7])
+        db.execute("update todo set done = 1 where id = ?", [7])
+        db.execute(sa.update(Todo).where(Todo.id == 7).values(done=1))
     """
+    sql, params = _split_write(db, sql, params, bind_key)
     return t.cast("int", _write_pool(db, bind_key).execute(sql, params))
 
 
 def execute_many(
-    db: Pbatis, sql: str, many: t.Iterable[t.Any], *, bind_key: str | None = None
+    db: Pbatis,
+    sql: str | Statement,
+    many: t.Iterable[t.Any],
+    *,
+    bind_key: str | None = None,
 ) -> int:
     """同一条语句跑多组参数，返回影响行数之和。
 
     整批在一个事务里：中途任何一条失败，前面写的全部回滚。
+
+    给语句时 ``many`` 里每项要是 dict，一次编译、逐行取值：
+
+    .. code-block:: python
+
+        db.execute_many(
+            sa.insert(Todo), [{"title": "a"}, {"title": "b"}, {"title": "c"}]
+        )
     """
-    pool_ = _write_pool(db, bind_key)
-    return t.cast("int", pool_.execute_many(sql, list(many)))
+    if isinstance(sql, str):
+        return t.cast("int", _write_pool(db, bind_key).execute_many(sql, list(many)))
+
+    sql_text, rows = compile_write_many(_dialect_of(db, bind_key), sql, many)
+    return t.cast("int", _write_pool(db, bind_key).execute_many(sql_text, rows))
 
 
 def transaction(db: Pbatis, *, bind_key: str | None = None) -> _Tx:
@@ -231,32 +275,47 @@ def transaction(db: Pbatis, *, bind_key: str | None = None) -> _Tx:
     ``tx.commit()`` / ``tx.rollback()``，对象销毁时未结束的事务会自动回滚。
     """
     tx = _write_pool(db, bind_key).transaction()
-    return _Tx(tx, bind_key)
+    return _Tx(db, tx, bind_key)
 
 
 class _Tx:
-    """事务句柄：core 的 Transaction 外加一层 ``json_response`` 便利方法。"""
+    """事务句柄：core 的 Transaction 外加一层 ``json_response`` 便利方法。
 
-    __slots__ = ("_tx", "_bind_key")
+    里面的 ``execute`` / ``execute_many`` / ``query_json`` / ``query_count`` 同样既吃
+    SQL 字符串也吃 ORM 语句。
+    """
 
-    def __init__(self, tx: t.Any, bind_key: str | None) -> None:
+    __slots__ = ("_db", "_tx", "_bind_key")
+
+    def __init__(self, db: Pbatis, tx: t.Any, bind_key: str | None) -> None:
+        self._db = db
         self._tx = tx
         self._bind_key = bind_key
 
-    def execute(self, sql: str, params: t.Any = None) -> int:
+    def execute(self, sql: str | Statement, params: t.Any = None) -> int:
+        sql, params = _split_write(self._db, sql, params, self._bind_key)
         return t.cast("int", self._tx.execute(sql, params))
 
-    def execute_many(self, sql: str, many: t.Iterable[t.Any]) -> int:
-        return t.cast("int", self._tx.execute_many(sql, list(many)))
+    def execute_many(self, sql: str | Statement, many: t.Iterable[t.Any]) -> int:
+        if isinstance(sql, str):
+            return t.cast("int", self._tx.execute_many(sql, list(many)))
+        sql_text, rows = compile_write_many(
+            _dialect_of(self._db, self._bind_key), sql, many
+        )
+        return t.cast("int", self._tx.execute_many(sql_text, rows))
 
-    def query_json(self, sql: str, params: t.Any = None, *, fmt: str = "json") -> bytes:
+    def query_json(
+        self, sql: str | Statement, params: t.Any = None, *, fmt: str = "json"
+    ) -> bytes:
+        sql, params = _split(self._db, sql, params, self._bind_key)
         return t.cast("bytes", self._tx.query_json(sql, params, fmt=fmt))
 
-    def query_count(self, sql: str, params: t.Any = None) -> int:
+    def query_count(self, sql: str | Statement, params: t.Any = None) -> int:
+        sql, params = _split(self._db, sql, params, self._bind_key)
         return t.cast("int", self._tx.query_count(sql, params))
 
     def json_response(
-        self, sql: str, params: t.Any = None, *, status_code: int = 200
+        self, sql: str | Statement, params: t.Any = None, *, status_code: int = 200
     ) -> t.Any:
         from pboot.web import json_bytes_response
 

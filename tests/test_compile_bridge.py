@@ -48,6 +48,8 @@ def db_item(file_app: Pboot) -> tuple[Pbatis, t.Any]:
     class Item(db.Model):
         id = sa.Column(sa.Integer, primary_key=True)
         title = sa.Column(sa.String)
+        kind = sa.Column(sa.String, default="plain")
+        stamp = sa.Column(sa.String, default=lambda: "stamped")
 
     with file_app.app_context():
         db.create_all()
@@ -134,7 +136,7 @@ def test_params_with_statement_is_rejected(
     file_app: Pboot, db_item: tuple[Pbatis, t.Any]
 ) -> None:
     db, Item = db_item
-    with file_app.app_context(), pytest.raises(TypeError, match="不要再传 params"):
+    with file_app.app_context(), pytest.raises(TypeError, match="别再顺序传参"):
         db.query_json(sa.select(Item.id).where(Item.id == 1), [1])
 
 
@@ -162,3 +164,103 @@ def test_arrow_accepts_statement(
         raw = db.query_arrow(sa.select(Item.id).where(Item.id > 3).order_by(Item.id))
     table = pa.ipc.open_stream(raw).read_all()
     assert table.column("id").to_pylist() == [4, 5]
+
+
+def _titles(db: Pbatis) -> list[str]:
+    raw = db.query_json("select title from item order by id")
+    return [row["title"] for row in json.loads(raw)]
+
+
+def test_insert_statement_writes_row(
+    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
+) -> None:
+    db, Item = db_item
+    with file_app.app_context():
+        assert db.execute(sa.insert(Item).values(title="new")) == 1
+        assert _titles(db)[-1] == "new"
+        got = json.loads(
+            db.query_json("select kind, stamp from item where title = 'new'")
+        )
+    assert got == [{"kind": "plain", "stamp": "stamped"}]
+
+
+def test_update_and_delete_statements(
+    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
+) -> None:
+    db, Item = db_item
+    with file_app.app_context():
+        assert (
+            db.execute(sa.update(Item).where(Item.id == 1).values(title="renamed")) == 1
+        )
+        assert _titles(db)[0] == "renamed"
+        assert db.execute(sa.delete(Item).where(Item.id == 2)) == 1
+        assert _titles(db) == ["renamed", "t2", "t3", "t4"]
+
+
+def test_execute_many_with_template(
+    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
+) -> None:
+    db, Item = db_item
+    with file_app.app_context():
+        written = db.execute_many(
+            sa.insert(Item), [{"title": "m1"}, {"title": "m2"}, {"title": "m3"}]
+        )
+        assert written == 3
+        rows = json.loads(
+            db.query_json("select kind, stamp from item where title like 'm%'")
+        )
+    assert rows == [{"kind": "plain", "stamp": "stamped"}] * 3
+
+
+def test_execute_with_dict_params(
+    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
+) -> None:
+    db, Item = db_item
+    with file_app.app_context():
+        assert db.execute(sa.insert(Item), {"title": "one"}) == 1
+        assert _titles(db)[-1] == "one"
+
+
+def test_execute_many_needs_dicts(
+    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
+) -> None:
+    db, Item = db_item
+    with file_app.app_context(), pytest.raises(TypeError, match="要是 dict"):
+        db.execute_many(sa.insert(Item), [["a"], ["b"]])
+
+
+def test_execute_rejects_select(file_app: Pboot, db_item: tuple[Pbatis, t.Any]) -> None:
+    db, Item = db_item
+    with file_app.app_context(), pytest.raises(TypeError, match="只执行写语句"):
+        db.execute(sa.select(Item.id))
+
+
+def test_explicit_none_keeps_null(
+    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
+) -> None:
+    """显式写 NULL 就别再塞默认值——默认值只补「没写」的列。"""
+    db, Item = db_item
+    with file_app.app_context():
+        db.execute(sa.insert(Item).values(title="nulled", kind=None))
+        got = json.loads(db.query_json("select kind from item where title = 'nulled'"))
+    assert got == [{"kind": None}]
+
+
+def test_transaction_accepts_statements(
+    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
+) -> None:
+    db, Item = db_item
+    with file_app.app_context():
+        with db.transaction() as tx:
+            tx.execute(sa.insert(Item).values(title="in-tx"))
+            tx.execute_many(sa.insert(Item), [{"title": "tx1"}, {"title": "tx2"}])
+            assert json.loads(
+                tx.query_json(sa.select(Item.title).where(Item.id == 6))
+            ) == [{"title": "in-tx"}]
+        assert _titles(db)[-3:] == ["in-tx", "tx1", "tx2"]
+
+        with pytest.raises(RuntimeError):
+            with db.transaction() as tx:
+                tx.execute(sa.insert(Item).values(title="rolled-back"))
+                raise RuntimeError("boom")
+        assert "rolled-back" not in _titles(db)

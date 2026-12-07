@@ -1091,7 +1091,7 @@ class Pbatis:
 
     def execute(
         self,
-        sql: str,
+        sql: str | Statement,
         params: t.Any = None,
         *,
         bind_key: str | None = None,
@@ -1104,6 +1104,16 @@ class Pbatis:
         .. code-block:: python
 
             n = db.execute("update todo set done = 1 where id = ?", [7])
+            n = db.execute(update(Todo).where(Todo.id == 7).values(done=1))
+
+        :param sql: SQL 字符串，或者 ``insert(...)`` / ``update(...)`` /
+            ``delete(...)`` 语句；查询语句会被拒绝。
+        :param params: 给 SQL 字符串时的参数；给语句时可以是一份 dict
+            （``insert(Todo)`` 这种没自带值的模板），否则不用传。
+
+        注意会话语义不在这里：``onupdate``、ORM 事件、身份映射都不会发生。
+        INSERT 里没写、又带 ``default=`` 的列会把默认值补上（可调用对象按无参
+        调一次；要执行上下文的默认值会报错，请显式给值或改用 ``server_default``）。
         """
         from .fast import execute as _execute
 
@@ -1111,7 +1121,7 @@ class Pbatis:
 
     def execute_many(
         self,
-        sql: str,
+        sql: str | Statement,
         many: t.Iterable[t.Any],
         *,
         bind_key: str | None = None,
@@ -1123,6 +1133,9 @@ class Pbatis:
             db.execute_many(
                 "insert into todo(title) values (?)", [["a"], ["b"], ["c"]]
             )
+            db.execute_many(insert(Todo), [{"title": "a"}, {"title": "b"}])
+
+        给语句时一次编译、逐行取值，``many`` 里每项要是 dict。
         """
         from .fast import execute_many as _execute_many
 
@@ -1131,7 +1144,8 @@ class Pbatis:
     def transaction(self, *, bind_key: str | None = None) -> t.Any:
         """开一个原生事务，返回可以 ``with`` 的句柄。
 
-        ``with`` 正常退出提交、抛异常回滚。事务里可以写也可以查。
+        ``with`` 正常退出提交、抛异常回滚。事务里可以写也可以查；``sql`` 参数和
+        ``db.execute`` 一样，字符串与 ``insert`` / ``update`` / ``delete`` 语句都行。
 
         .. code-block:: python
 

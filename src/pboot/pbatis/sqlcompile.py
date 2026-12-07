@@ -2,7 +2,8 @@
 
 快通道（:func:`pboot.pbatis.fast.query_json` 等）的入口只认 SQL 字符串，因为 Rust
 那边的边界就是「SQL 字符串 + 参数」。这个模块补上从 ``select(...)`` 到那个边界的
-一步，让 ORM 写法也能吃到直出 JSON / Arrow 的收益。
+一步，让 ORM 写法也能吃到直出 JSON / Arrow 的收益；``insert`` / ``update`` /
+``delete`` 走同一个函数，给 :func:`compile_write_many` 用（写与事务那条线）。
 
 不查一次编一次，是因为 ``select(...).compile()`` 在一条小语句上实测就要 500µs 上下，
 比一次池化查询本身还贵。所以这里缓存的是**结构**：SQL 文本 + 一张「参数取值配方」，
@@ -19,6 +20,7 @@ from __future__ import annotations
 import re
 import threading
 import typing as t
+from collections.abc import Mapping
 
 __all__ = [
     "SUPPORTED_BACKENDS",
@@ -26,6 +28,8 @@ __all__ = [
     "cache_size",
     "clear_cache",
     "compile_statement",
+    "compile_write_many",
+    "is_write",
 ]
 
 
@@ -54,11 +58,24 @@ class _Shape(t.NamedTuple):
     #: ``(bind 下标, 展开偏移)``；偏移 ``-1`` 表示整取（``IN`` 展开时是列表里第 n 个）
     recipe: tuple[tuple[int, int], ...]
     nbinds: int
+    #: 占位符名字，按 SQL 里的顺序（补默认值时要拿它对列）
+    names: tuple[str, ...]
 
 
 _CACHE: dict[t.Any, _Shape] = {}
+#: 模板语句（没有自带值、靠每行的 dict 填）的编译结果：SQL + 占位符名字
+_TEMPLATES: dict[t.Any, tuple[str, tuple[str, ...]]] = {}
 _DIALECTS: dict[str, t.Any] = {}
 _LOCK = threading.Lock()
+
+
+def is_write(stmt: t.Any) -> bool:
+    """是不是写语句（``insert`` / ``update`` / ``delete``）。"""
+    return bool(
+        getattr(stmt, "is_insert", False)
+        or getattr(stmt, "is_update", False)
+        or getattr(stmt, "is_delete", False)
+    )
 
 
 def _dialect_for(backend: str) -> t.Any:
@@ -91,17 +108,33 @@ def _dialect_for(backend: str) -> t.Any:
             {"render_bind_cast": lambda self, type_, dbapi_type, sqltext: sqltext},
         )
     else:
+        if not backend:
+            # 方言名是从 engine 的 URL 里取的；取不到基本只有一种情形：不在应用上下文里
+            raise RuntimeError(
+                "拿不到这个库的方言（多半是不在应用上下文里，db.engines 读不到）；"
+                "把调用放进 with app.app_context(): 再试，或直接写 SQL 字符串。"
+            )
         raise NotImplementedError(
-            f"{backend or '这个方言'} 暂不支持把 ORM 语句编译进快通道；"
+            f"{backend} 暂不支持把 ORM 语句编译进快通道；"
             "直接写 SQL 字符串即可（ClickHouse 还要用 dict 传命名参数）。"
         )
     _DIALECTS[backend] = dialect
     return dialect
 
 
-def _compile(stmt: Statement, backend: str) -> t.Any:
+def _compile(
+    stmt: Statement,
+    backend: str,
+    *,
+    column_keys: t.Sequence[str] | None = None,
+    for_executemany: bool = False,
+) -> t.Any:
+    """编一次。写语句一律按「executemany 风格」编：这样 PG 不会带上 ``RETURNING``。"""
     return stmt.compile(
-        dialect=_dialect_for(backend), compile_kwargs={"render_postcompile": True}
+        dialect=_dialect_for(backend),
+        column_keys=list(column_keys) if column_keys is not None else None,
+        for_executemany=for_executemany,
+        compile_kwargs={"render_postcompile": True},
     )
 
 
@@ -123,19 +156,40 @@ def _verify(
     return True
 
 
+def _positions(binds: t.Sequence[t.Any]) -> tuple[dict[int, int], dict[str, int]]:
+    """cache key 上的 bind 位置表：按对象身份一份，按名字一份。
+
+    查询语句的编译产物直接复用 cache key 上的 bind 对象，身份就能对上；INSERT /
+    UPDATE 的 values 会被编译器克隆一份，只剩 ``key`` 相同，所以还要一张按名字的表。
+    """
+    by_id = {id(bp): index for index, bp in enumerate(binds)}
+    by_key = {bp.key: index for index, bp in enumerate(binds) if bp.key is not None}
+    return by_id, by_key
+
+
+def _position_of(
+    bind: t.Any, positions: tuple[dict[int, int], dict[str, int]]
+) -> int | None:
+    by_id, by_key = positions
+    found = by_id.get(id(bind))
+    if found is not None:
+        return found
+    return by_key.get(bind.key)
+
+
 def _build(stmt: Statement, backend: str, cache_key: t.Any) -> _Shape | None:
     """编译一次，建配方并自检；建不出来就返回 ``None``（调用方退回现编现用）。"""
-    compiled = _compile(stmt, backend)
+    compiled = _compile(stmt, backend, for_executemany=is_write(stmt))
     names = list(compiled.positiontup or ())
     binds = list(cache_key.bindparams)
-    positions = {id(bp): i for i, bp in enumerate(binds)}
+    positions = _positions(binds)
     by_name = {name: bp for bp, name in compiled.bind_names.items()}
 
     recipe: list[tuple[int, int]] = []
     for name in names:
         bind = by_name.get(name)
         if bind is not None:
-            pos = positions.get(id(bind))
+            pos = _position_of(bind, positions)
             if pos is None:
                 return None
             recipe.append((pos, -1))
@@ -148,12 +202,12 @@ def _build(stmt: Statement, backend: str, cache_key: t.Any) -> _Shape | None:
         offset = int(match.group(2)) - 1
         if parent is None or not parent.expanding or offset < 0:
             return None
-        pos = positions.get(id(parent))
+        pos = _position_of(parent, positions)
         if pos is None:
             return None
         recipe.append((pos, offset))
 
-    shape = _Shape(str(compiled), tuple(recipe), len(binds))
+    shape = _Shape(str(compiled), tuple(recipe), len(binds), tuple(names))
     if not _verify(shape.recipe, binds, names, compiled.construct_params()):
         return None
     return shape
@@ -196,26 +250,142 @@ def _store(key: t.Any, shape: _Shape) -> None:
     with _LOCK:
         if len(_CACHE) >= _LIMIT:
             _CACHE.clear()
+            _TEMPLATES.clear()
         _CACHE[key] = shape
+
+
+def _store_template(key: t.Any, value: tuple[str, tuple[str, ...]]) -> None:
+    with _LOCK:
+        if len(_TEMPLATES) >= _LIMIT:
+            _CACHE.clear()
+            _TEMPLATES.clear()
+        _TEMPLATES[key] = value
+
+
+def _provided(stmt: Statement) -> set[str]:
+    """语句自己已经写明的列名（``insert(t).values(a=1)`` 里的 ``a``）。"""
+    values = getattr(stmt, "_values", None)
+    if isinstance(values, dict):
+        # 声明式模型上键可能是 Column 对象，``str(Column)`` 会带表名前缀
+        return {getattr(key, "key", None) or str(key) for key in values}
+    return set()
+
+
+def _columns_of(stmt: Statement) -> dict[str, t.Any]:
+    table = getattr(stmt, "table", None)
+    if table is None:
+        return {}
+    return {column.key: column for column in table.columns}
+
+
+def _default_value(column: t.Any) -> t.Any:
+    """取一列 Python 侧 ``default=`` 的值。
+
+    标量直接用；可调用对象按「无参调用」试一次（``datetime.now``、``uuid4`` 这种都是
+    0 参）。非要执行上下文的（``lambda ctx: ctx.get_current_parameters()``）直接报错，
+    不猜一个可能错的值。
+    """
+    default = column.default
+    if not default.is_callable:
+        return default.arg
+    try:
+        return default.arg(None)
+    except Exception as exc:  # pragma: no cover - 依赖用户写的默认值
+        raise TypeError(
+            f"{column.table.name}.{column.name} 的 Python 默认值要执行上下文，"
+            "快通道不跑 session 的默认值机制；请显式给这个值，"
+            "或把它改成 server_default。"
+        ) from exc
+
+
+def _fill_defaults(
+    stmt: Statement,
+    names: t.Sequence[str],
+    values: list[t.Any],
+    provided: set[str],
+) -> list[t.Any]:
+    """INSERT 里没写、又带 ``default=`` 的列，把值补进占位符。
+
+    编译时这类列会被渲染成 ``?, NULL``：不补的话等于显式插了一堆 NULL。补的是
+    「用户没写」的那些——显式传 ``None`` 的列尊重原样。
+    """
+    table = getattr(stmt, "table", None)
+    if table is None or not getattr(stmt, "is_insert", False):
+        return values
+    columns = _columns_of(stmt)
+    for index, name in enumerate(names):
+        if values[index] is not None or name in provided:
+            continue
+        column = columns.get(name)
+        if column is None or column.default is None:
+            continue
+        values[index] = _default_value(column)
+    return values
+
+
+def _template(
+    backend: str, stmt: Statement, keys: t.Iterable[str]
+) -> tuple[str, tuple[str, ...]]:
+    """编出「只含给定列」的模板语句，返回 SQL 和占位符名字（按 SQL 顺序）。"""
+    ordered = tuple(sorted(keys))
+    cache_key = None
+    try:
+        generated = stmt._generate_cache_key()
+        cache_key = None if generated is None else generated.key
+    except Exception:  # 有 lambda 之类不可缓存的元素，现编现用
+        cache_key = None
+
+    key = None
+    if cache_key is not None:
+        key = (backend, cache_key, ordered)
+        cached = _TEMPLATES.get(key)
+        if cached is not None:
+            return cached
+
+    compiled = _compile(
+        stmt,
+        backend,
+        column_keys=ordered if is_write(stmt) else None,
+        for_executemany=True,
+    )
+    result = (str(compiled), tuple(compiled.positiontup or ()))
+    if key is not None:
+        _store_template(key, result)
+    return result
 
 
 def compile_statement(
     backend: str, stmt: Statement, params: t.Any = None
 ) -> tuple[str, t.Any]:
-    """``select(...)`` → ``(SQL, 位置参数)``。
+    """``select(...)`` / ``insert(...)`` … → ``(SQL, 位置参数)``。
 
-    ``params`` 只为了在谁把值又传了一遍时给一句人话——ORM 语句的值写在表达式里。
+    ``params`` 一般不用给：值写在表达式里。给的是一份 dict 时按「模板 + 命名参数」
+    处理，适合 ``insert(T)`` 这种没有自带值的语句。
     """
-    if params:
-        raise TypeError(
-            "传了 ORM 语句就不要再传 params，值直接写在表达式里"
-            "（如 where(t.c.id == 7)）"
-        )
     if not hasattr(stmt, "compile"):
         raise TypeError(
             "只接受 SQL 字符串或 pbatis 语句对象（select(...) 等），"
             f"收到的是 {type(stmt).__name__}"
         )
+    if params is not None and not isinstance(params, Mapping):
+        raise TypeError(
+            "传了语句就别再顺序传参；要补值请用 dict（列名 → 值），"
+            "或者把值写进表达式里（如 where(t.c.id == 7)）"
+        )
+
+    if params:
+        sql, names = _template(backend, stmt, params.keys())
+        columns = _columns_of(stmt)
+        missing = [
+            name
+            for name in names
+            if name not in params
+            and (columns.get(name) is None or columns[name].default is None)
+        ]
+        if missing:
+            raise TypeError(f"这条语句还要 {missing} 这几个参数，params 里没有")
+        values = [params[name] if name in params else None for name in names]
+        return sql, _fill_defaults(stmt, names, values, set(params))
 
     cache_key = None
     try:
@@ -232,20 +402,65 @@ def compile_statement(
                 if shape is not None:
                     _store(key, shape)
             if shape is not None:
-                values = _values(cache_key, shape)
-                if values is not None:
-                    return shape.sql, values
+                cached = _values(cache_key, shape)
+                if cached is not None:
+                    return shape.sql, _fill_defaults(
+                        stmt, shape.names, cached, _provided(stmt)
+                    )
 
-    compiled = _compile(stmt, backend)
-    names = list(compiled.positiontup or ())
-    values = compiled.construct_params()
-    return str(compiled), [values[name] for name in names]
+    compiled = _compile(stmt, backend, for_executemany=is_write(stmt))
+    slots = list(compiled.positiontup or ())
+    bound = compiled.construct_params()
+    fresh = [bound[name] for name in slots]
+    return str(compiled), _fill_defaults(stmt, slots, fresh, _provided(stmt))
+
+
+def compile_write_many(
+    backend: str, stmt: Statement, rows: t.Iterable[t.Mapping[str, t.Any]]
+) -> tuple[str, list[list[t.Any]]]:
+    """``insert(T)`` + 一串 dict → ``(SQL, 每行的位置参数)``，一次编译。
+
+    每行都要给齐语句要的占位符；缺了直接报错，别让某个参数悄悄绑成 NULL。
+    """
+    if not hasattr(stmt, "compile"):
+        raise TypeError(
+            "只接受 pbatis 语句对象（insert(...) / update(...) / delete(...)），"
+            f"收到的是 {type(stmt).__name__}"
+        )
+    if not is_write(stmt):
+        raise TypeError(
+            "这条路只执行写语句；查询请用 query_json / query_count / rows_response"
+        )
+
+    batch = list(rows)
+    if not batch:
+        raise ValueError("many 是空的，没有要写的东西")
+    if not isinstance(batch[0], Mapping):
+        raise TypeError("给语句时 many 里每一项都要是 dict（列名 → 值）")
+
+    keys = set(batch[0])
+    sql, names = _template(backend, stmt, keys)
+    columns = _columns_of(stmt)
+    out: list[list[t.Any]] = []
+    for row in batch:
+        missing = [
+            name
+            for name in names
+            if name not in row
+            and (columns.get(name) is None or columns[name].default is None)
+        ]
+        if missing:
+            raise TypeError(f"这一行少了 {missing} 这几个参数：{row!r}")
+        values = [row[name] if name in row else None for name in names]
+        out.append(_fill_defaults(stmt, names, values, keys))
+    return sql, out
 
 
 def clear_cache() -> None:
     """清空编译缓存（测试收尾或改了语句构造方式时用）。"""
     with _LOCK:
         _CACHE.clear()
+        _TEMPLATES.clear()
 
 
 def cache_size() -> int:

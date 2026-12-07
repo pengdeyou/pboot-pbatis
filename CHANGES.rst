@@ -1,6 +1,33 @@
 变更记录
 ==========
 
+Version 1.4.0
+-------------
+
+- **写与事务也吃语句**：``db.execute`` / ``db.execute_many`` / ``db.transaction()``
+  里的 ``tx.execute`` / ``tx.execute_many`` 现在接受 ``insert(...)`` / ``update(...)``
+  / ``delete(...)``，不用再自己拼 SQL 字符串。写语句一律按 executemany 风格编译
+  （PostgreSQL 因此不会带 ``RETURNING``），值按占位符顺序排好走同一条原生通道。
+- ``db.execute(stmt)`` 直接用语句里写的值；``db.execute(stmt, {...})`` 与
+  ``db.execute_many(stmt, [rows])`` 把语句当模板，按命名参数取值。模板少传参数会
+  明确报「这一行少了 [...] 这几个参数」，空列表报 ``ValueError``，非 dict 报
+  「要是 dict」。
+- Python 侧 ``default=`` 的列自动补默认值（标量直接取，可调用对象按 0 参试一次）；
+  显式传 ``None`` 的列保持 ``NULL``，不拿默认值覆盖。``onupdate`` 与 ``server_default``
+  由数据库负责，快通道不模拟——写路径不经过 session，``onupdate`` 不会自动生效。
+- 写语句的编译缓存修好了：DML 的 values 绑定会被编译器克隆，原来按对象身份匹配
+  位置永远落空，等于每次现编（首次 622µs 之后仍是 622µs）；现在按名字兜底匹配，
+  同形语句命中约 10µs，``values(title="a")`` 与 ``values(title="two")`` 共用一条形状
+  但各取各的值。
+- 传 ``select(...)`` 进写入口会明确 ``TypeError``（只执行写语句），别指望它返回行。
+- 新增两个测试矩阵：``tests/test_compile_bridge_matrix.py``（SQLite 上 34 个用例，
+  覆盖比较/集合/聚合/连接/子查询/联合/CTE/窗口/函数/字面量，以及 insert 三形态、
+  insert-from-select、update 含自增表达式、update_many 命名绑定、delete、默认值与
+  显式 NULL、写缓存复用、事务提交与回滚）；``tests/test_compile_bridge_live.py``
+  （PostgreSQL / MySQL 真库，配 ``PBATIS_LIVE_PG`` / ``PBATIS_LIVE_MYSQL`` 才跑）。
+- ``fast`` 下限提到 ``pbatis-core>=0.9.4``：日期参数改成 SQL 写法
+  （``2026-01-03 10:30:00.000000``），SQLite 上 ``WHERE ts >= :t`` 不再漏掉边界行。
+
 Version 1.3.0
 -------------
 
