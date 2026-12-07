@@ -1,6 +1,14 @@
 变更记录
 ==========
 
+Version 1.1.5
+-------------
+
+- 1.1.4 的 wheel 是在方法还没挂上 ``Pbatis`` 时打出来的（PyPI 上那版只有
+  ``fast.*`` 函数，``db.query_arrow`` 会掉到 ``__getattr__``）。本版补齐
+  ``Pbatis.query_arrow`` / ``arrow_response`` / ``arrow_available``，并把
+  ``tests/test_fast_arrow.py`` 一并带上；功能与依赖要求同 1.1.4。
+
 Version 1.1.4
 -------------
 

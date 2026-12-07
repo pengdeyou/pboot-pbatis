@@ -332,9 +332,7 @@ def query_arrow(
         # 老扩展（<0.9）的池没有 query_arrow，退回单连接那条
         if arrow is not None:
             return t.cast("bytes", arrow(sql, params))
-    return t.cast(
-        "bytes", core.query_arrow(dsn, sql, params, readonly=readonly)
-    )
+    return t.cast("bytes", core.query_arrow(dsn, sql, params, readonly=readonly))
 
 
 def arrow_response(

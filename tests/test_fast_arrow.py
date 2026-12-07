@@ -16,7 +16,8 @@ import pytest
 
 from pboot import Pboot
 from pboot.pbatis import Pbatis
-from pboot.pbatis.fast import arrow_available, native_available
+from pboot.pbatis.fast import arrow_available
+from pboot.pbatis.fast import native_available
 
 pa = pytest.importorskip("pyarrow")
 
@@ -48,15 +49,13 @@ def file_db(file_app: Pboot) -> Pbatis:
 
     with file_app.app_context():
         db.create_all()
-        db.session.add_all(
-            [Item(title=f"t{i}", price=i * 1.5) for i in range(5)]
-        )
+        db.session.add_all([Item(title=f"t{i}", price=i * 1.5) for i in range(5)])
         db.session.commit()
 
     return db
 
 
-def _read(raw: bytes) -> "pa.Table":
+def _read(raw: bytes) -> pa.Table:
     return pa.ipc.open_stream(pa.py_buffer(raw)).read_all()
 
 
@@ -87,10 +86,8 @@ def test_query_arrow_single_connection(file_app: Pboot, file_db: Pbatis) -> None
 
 
 def test_arrow_response_is_fast_path(file_app: Pboot, file_db: Pbatis) -> None:
-    from pboot.web._internal.arrow_fast import (
-        ARROW_STREAM_MEDIA_TYPE,
-        _FastArrowResponse,
-    )
+    from pboot.web._internal.arrow_fast import _FastArrowResponse
+    from pboot.web._internal.arrow_fast import ARROW_STREAM_MEDIA_TYPE
 
     with file_app.app_context():
         response = file_db.arrow_response("select id from item order by id limit 2")
