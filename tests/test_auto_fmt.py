@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pbatis as sa
 import pytest
+from pboot.web._internal.arrow_fast import ARROW_STREAM_MEDIA_TYPE
 
 from pboot import Pboot
 from pboot.pbatis import Pbatis
@@ -22,7 +23,6 @@ from pboot.pbatis.fast import arrow_available
 from pboot.pbatis.fast import arrow_mode
 from pboot.pbatis.fast import native_available
 from pboot.pbatis.fast import rows_response
-from pboot.web._internal.arrow_fast import ARROW_STREAM_MEDIA_TYPE
 
 
 @pytest.fixture
@@ -69,10 +69,8 @@ def test_pick_off_always_json() -> None:
 
 
 def test_pick_auto_only_on_cheap_dialects() -> None:
-    from pboot.pbatis.fast import (
-        AUTO_ARROW_DIALECTS,
-        _pick_fmt,
-    )
+    from pboot.pbatis.fast import _pick_fmt
+    from pboot.pbatis.fast import AUTO_ARROW_DIALECTS
 
     assert "clickhouse" in AUTO_ARROW_DIALECTS
     assert _pick_fmt("auto", "clickhouse", True, None) == "arrow"
@@ -169,7 +167,9 @@ def test_rows_response_on_is_arrow(file_app: Pboot, file_db: Pbatis) -> None:
 @pytest.mark.skipif(
     not native_available(), reason="没装 pbatis-core，快通道没有原生实现"
 )
-def test_rows_response_auto_keeps_json_on_sqlite(file_app: Pboot, file_db: Pbatis) -> None:
+def test_rows_response_auto_keeps_json_on_sqlite(
+    file_app: Pboot, file_db: Pbatis
+) -> None:
     file_app.config["PBATIS_ARROW"] = "auto"
     with file_app.app_context():
         resp = file_db.rows_response("select id, title from item order by id")
@@ -182,7 +182,5 @@ def test_rows_response_auto_keeps_json_on_sqlite(file_app: Pboot, file_db: Pbati
 def test_rows_response_fmt_overrides_config(file_app: Pboot, file_db: Pbatis) -> None:
     file_app.config["PBATIS_ARROW"] = "on"
     with file_app.app_context():
-        resp = file_db.rows_response(
-            "select id from item order by id", fmt="json"
-        )
+        resp = file_db.rows_response("select id from item order by id", fmt="json")
         assert _ctype(resp) == "application/json"
