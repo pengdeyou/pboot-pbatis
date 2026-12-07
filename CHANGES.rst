@@ -1,6 +1,18 @@
 变更记录
 ==========
 
+Version 1.1.1
+-------------
+
+- 元数据修正：``requires-python`` 从 ``>=3.8`` 抬到 ``>=3.11``。依赖的
+  ``pbatis`` 1.2.x 本身就要求 3.11+，之前声明 3.8 的结果是 pip 在 3.8–3.10 上
+  装完 pboot-pbatis 再报 pbatis 装不上。
+- 补 ``uv.lock``，CI 的 ``uv run --locked`` 才跑得起来；``tests`` 依赖组补
+  ``pytest-asyncio``（pyproject 里配了 ``asyncio_default_fixture_loop_scope``，
+  缺插件在 ``filterwarnings=error`` 下会直接把 pytest 打挂）。
+- tox/CI 矩阵同步收窄到 3.11 / 3.12（原 3.8–3.10 在 Ubuntu 26.04 runner 上
+  setup-python 也拿不到解释器）。
+
 Version 1.1.0
 -------------
 
