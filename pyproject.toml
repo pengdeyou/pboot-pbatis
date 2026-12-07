@@ -185,7 +185,7 @@ commands = [
         "uv", "pip", "install",
         "pboot>=7.0.1",
         "pboot-web>=7.0.0",
-        "pbatis>=1.2.4",
+        "pbatis>=1.2.7",
     ],
     [
         "pytest", "-v", "--tb=short", "--basetemp={env_tmp_dir}",
