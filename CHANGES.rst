@@ -1,6 +1,14 @@
 变更记录
 ==========
 
+Version 1.1.7
+-------------
+
+- ``arrow_available()`` 改用 ``pbatis.core.supports_arrow(dsn)`` 判断方言能力位，
+  不再只看「装了 pbatis-core 没有」。ClickHouse 现在会如实回答 False，而不是等到
+  查询时才抛错。
+- 依赖下限提到 ``pbatis>=1.3.1``；Arrow 方言从 sqlite 扩到 PostgreSQL / MySQL。
+
 Version 1.1.6
 -------------
 
