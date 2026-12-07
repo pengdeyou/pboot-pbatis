@@ -113,7 +113,7 @@ def _verify(
 ) -> bool:
     """映射到底对不对：拿 cache key 上的值按配方排一遍，和编译器自己给的比。"""
     values = [bp.effective_value for bp in binds]
-    for (pos, offset), name in zip(recipe, names):
+    for (pos, offset), name in zip(recipe, names, strict=False):
         try:
             value = values[pos] if offset < 0 else values[pos][offset]
             if value != expected[name]:
@@ -208,7 +208,8 @@ def compile_statement(
     """
     if params:
         raise TypeError(
-            "传了 ORM 语句就不要再传 params，值直接写在表达式里（如 where(t.c.id == 7)）"
+            "传了 ORM 语句就不要再传 params，值直接写在表达式里"
+            "（如 where(t.c.id == 7)）"
         )
     if not hasattr(stmt, "compile"):
         raise TypeError(
