@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import typing as t
 
-import pytest
 import pbatis as sa
 import pbatis.orm as sa_orm
-from pboot import Pboot
+import pytest
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.session import Session
 
@@ -49,9 +49,7 @@ def test_session_class(app: Pboot, model_class: t.Any) -> None:
     class CustomSession(Session):
         pass
 
-    db = Pbatis(
-        app, model_class=model_class, session_options={"class_": CustomSession}
-    )
+    db = Pbatis(app, model_class=model_class, session_options={"class_": CustomSession})
     assert isinstance(db.session(), CustomSession)
 
 

@@ -4,12 +4,12 @@ import types
 import typing as t
 from pathlib import Path
 
-import pytest
 import pbatis as sa
 import pbatis.orm as sa_orm
-from pboot import Pboot
+import pytest
 from pboot.web.ctx import AppContext
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.model import Model
 

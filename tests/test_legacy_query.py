@@ -3,12 +3,12 @@ from __future__ import annotations
 import typing as t
 import warnings
 
-import pytest
 import pbatis as sa
 import pbatis.exc as sa_exc
-from pboot import Pboot
+import pytest
 from pboot.web.exceptions import HTTPException
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.query import Query
 

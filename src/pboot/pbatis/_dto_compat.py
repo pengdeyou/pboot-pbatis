@@ -49,14 +49,12 @@ class DTO:
     _dto_fields: t.ClassVar[tuple[str, ...]] = ()
 
     @classmethod
-    def from_row(cls: t.Type[_T], row: t.Sequence[t.Any]) -> _T:
+    def from_row(cls: type[_T], row: t.Sequence[t.Any]) -> _T:
         """按字段声明顺序，从一行元组构造。"""
         return cls(*row)
 
     @classmethod
-    def from_rows(
-        cls: t.Type[_T], rows: t.Iterable[t.Sequence[t.Any]]
-    ) -> list[_T]:
+    def from_rows(cls: type[_T], rows: t.Iterable[t.Sequence[t.Any]]) -> list[_T]:
         """批量构造，返回列表。"""
         return [cls(*row) for row in rows]
 

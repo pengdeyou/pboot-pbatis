@@ -75,7 +75,8 @@ def _core() -> t.Any:
     return core
 
 
-#: 池按 (dsn, readonly, max_size) 缓存；读写各一只，进程内共享，fork 后由扩展自己清空连接。
+#: 池按 (dsn, readonly, max_size) 缓存；读写各一只，进程内共享，
+#: fork 后由扩展自己清空连接。
 _POOLS: dict[tuple[str, bool, int], t.Any] = {}
 _POOLS_LOCK = threading.Lock()
 
@@ -83,7 +84,8 @@ _POOLS_LOCK = threading.Lock()
 def _pool_settings() -> tuple[bool, int]:
     """从应用配置读池开关与大小，没有应用上下文就按默认（开、8 条）。"""
     try:
-        from pboot import current_app, has_app_context
+        from pboot import current_app
+        from pboot import has_app_context
     except ImportError:  # pragma: no cover - 只装了 pboot.pbatis 的极端情况
         return True, 8
     if not has_app_context():
@@ -158,7 +160,9 @@ def _write_pool(db: Pbatis, bind_key: str | None) -> t.Any:
     return _pool_for(dsn, False, size)
 
 
-def execute(db: Pbatis, sql: str, params: t.Any = None, *, bind_key: str | None = None) -> int:
+def execute(
+    db: Pbatis, sql: str, params: t.Any = None, *, bind_key: str | None = None
+) -> int:
     """执行一条写语句（INSERT / UPDATE / DELETE / DDL），返回影响行数。
 
     DDL 返回 0。跑在读写池上，自动提交；要成组提交请用 :func:`transaction`。
@@ -180,14 +184,18 @@ def execute_many(
     return _write_pool(db, bind_key).execute_many(sql, list(many))
 
 
-def transaction(db: Pbatis, *, bind_key: str | None = None) -> "_Tx":
+def transaction(db: Pbatis, *, bind_key: str | None = None) -> _Tx:
     """开一个事务，返回可以 ``with`` 的句柄。
 
     .. code-block:: python
 
         with db.transaction() as tx:
-            tx.execute("update account set balance = balance - ? where id = ?", [100, 1])
-            tx.execute("update account set balance = balance + ? where id = ?", [100, 2])
+            tx.execute(
+                "update account set balance = balance - ? where id = ?", [100, 1]
+            )
+            tx.execute(
+                "update account set balance = balance + ? where id = ?", [100, 2]
+            )
 
     ``with`` 正常退出提交，抛异常回滚；忘写 ``with`` 也可以手动
     ``tx.commit()`` / ``tx.rollback()``，对象销毁时未结束的事务会自动回滚。
@@ -237,7 +245,7 @@ class _Tx:
         """事务是否还没收尾。"""
         return self._tx.active
 
-    def __enter__(self) -> "_Tx":
+    def __enter__(self) -> _Tx:
         self._tx.__enter__()
         return self
 

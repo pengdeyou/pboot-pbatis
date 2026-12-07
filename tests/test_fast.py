@@ -10,13 +10,12 @@
 from __future__ import annotations
 
 import json
-import typing as t
 from pathlib import Path
 
-import pytest
 import pbatis as sa
-from pboot import Pboot
+import pytest
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.fast import native_available
 
@@ -61,9 +60,7 @@ def test_query_json_matches_orm_output(file_app: Pboot, file_db: Pbatis) -> None
 
 def test_query_json_positional_params(file_app: Pboot, file_db: Pbatis) -> None:
     with file_app.app_context():
-        raw = file_db.query_json(
-            "select title from item where id > ? order by id", [3]
-        )
+        raw = file_db.query_json("select title from item where id > ? order by id", [3])
         assert json.loads(raw) == [{"title": "t3"}, {"title": "t4"}]
 
 
@@ -115,13 +112,13 @@ def test_memory_db_refused(file_app: Pboot) -> None:
 
 
 def test_bad_sql_raises_with_sql_hint(file_app: Pboot, file_db: Pbatis) -> None:
-    with file_app.app_context(), pytest.raises(Exception) as info:
+    with file_app.app_context(), pytest.raises(RuntimeError) as info:
         file_db.query_json("select nope from item")
     assert "nope" in str(info.value)
 
 
 def test_write_is_refused_by_default(file_app: Pboot, file_db: Pbatis) -> None:
-    with file_app.app_context(), pytest.raises(Exception):
+    with file_app.app_context(), pytest.raises(RuntimeError):
         file_db.query_json("insert into item (title) values ('x')", readonly=True)
 
 
@@ -143,6 +140,7 @@ def test_multiple_binds_use_right_engine(tmp_path: Path) -> None:
         db.query_json("insert into t values (1)", readonly=False)
         assert db.query_count("select * from t") == 1
         assert db.query_count("select * from t", bind_key="other") == 0
+
 
 def test_pool_is_reused_and_can_be_bypassed(file_app: Pboot, file_db: Pbatis) -> None:
     from pboot.pbatis import fast
@@ -168,7 +166,9 @@ def test_config_can_disable_pool(file_app: Pboot, file_db: Pbatis) -> None:
     file_app.config["PBATIS_FAST_POOL"] = False
     with file_app.app_context():
         fast.close_pools()
-        assert json.loads(file_db.query_json("select id from item limit 1")) == [{"id": 1}]
+        assert json.loads(file_db.query_json("select id from item limit 1")) == [
+            {"id": 1}
+        ]
         assert fast._POOLS == {}
 
 
@@ -202,7 +202,7 @@ def test_execute_many_rolls_back_the_whole_batch(
     file_app: Pboot, file_db: Pbatis
 ) -> None:
     """第三条撞主键：前两条也不能留下来。"""
-    with file_app.app_context(), pytest.raises(Exception):
+    with file_app.app_context(), pytest.raises(RuntimeError):
         file_db.execute_many(
             "insert into item (id, title) values (?, ?)",
             [(20, "a"), (21, "b"), (1, "dup")],
@@ -243,9 +243,9 @@ def test_transaction_query_json_inside(file_app: Pboot, file_db: Pbatis) -> None
     with file_app.app_context():
         with file_db.transaction() as tx:
             tx.execute("insert into item (id, title) values (?, ?)", [99, "inside"])
-            assert json.loads(tx.query_json("select title from item where id = 99")) == [
-                {"title": "inside"}
-            ]
+            assert json.loads(
+                tx.query_json("select title from item where id = 99")
+            ) == [{"title": "inside"}]
 
 
 def test_write_pool_is_separate_from_read_pool(

@@ -22,14 +22,18 @@ from pbatis.orm import DeclarativeBase, Mapped, mapped_column
 app = Pboot(__name__, instance_path="/tmp/example")
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///example.sqlite"
 
+
 class Base(DeclarativeBase):
-  pass
+    pass
+
 
 db = Pbatis(app, model_class=Base)
+
 
 class User(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(unique=True)
+
 
 with app.app_context():
     db.create_all()
@@ -55,10 +59,12 @@ with app.app_context():
 ```python
 from pboot.pbatis import dto
 
+
 @dto
 class UserOut:
     id: int
     username: str
+
 
 rows = db.dtos(db.select(User.id, User.username), UserOut)
 data = [r.to_dict() for r in rows]

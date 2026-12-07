@@ -3,9 +3,9 @@ from __future__ import annotations
 import typing as t
 
 import pytest
-from pboot import Pboot
 from pboot.web.exceptions import HTTPException
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.pagination import Pagination
 

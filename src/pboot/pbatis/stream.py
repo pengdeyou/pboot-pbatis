@@ -21,9 +21,7 @@ __all__ = ["dtos", "stream"]
 _T = t.TypeVar("_T")
 
 
-def _execute(
-    session: t.Any, statement: t.Any, batch: int | None
-) -> t.Any:
+def _execute(session: t.Any, statement: t.Any, batch: int | None) -> t.Any:
     """执行语句，尽量让驱动按批取行。"""
     if batch:
         try:

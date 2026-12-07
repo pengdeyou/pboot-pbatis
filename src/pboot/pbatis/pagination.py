@@ -5,6 +5,7 @@ from math import ceil
 
 import pbatis as sa
 import pbatis.orm as sa_orm
+
 from pboot import abort
 from pboot import request
 
@@ -353,6 +354,7 @@ class QueryPagination(Pagination):
         out = self._query_args["query"].order_by(None).count()
         return out  # type: ignore[no-any-return]
 
+
 def _int_arg(key: str, default: int, error_out: bool) -> int:
     """读一个整数查询参数。
 
@@ -379,4 +381,3 @@ def _int_arg(key: str, default: int, error_out: bool) -> int:
         return default
 
     return value
-

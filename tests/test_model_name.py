@@ -3,10 +3,10 @@ from __future__ import annotations
 import inspect
 import typing as t
 
-import pytest
 import pbatis as sa
 import pbatis.exc as sa_exc
 import pbatis.orm as sa_orm
+import pytest
 
 from pboot.pbatis import Pbatis
 from pboot.pbatis.model import camel_to_snake_case

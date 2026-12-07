@@ -4,11 +4,11 @@ import os.path
 import typing as t
 import unittest.mock
 
-import pytest
 import pbatis as sa
 import pbatis.pool
-from pboot import Pboot
+import pytest
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 
 

@@ -2,21 +2,21 @@ from __future__ import annotations
 
 import typing as t
 from datetime import datetime
-from datetime import timezone
+from datetime import UTC
 
-import pytest
 import pbatis as sa
 import pbatis.exc as sa_exc
 import pbatis.orm as sa_orm
-from pboot import Pboot
+import pytest
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.model import DefaultMeta
 from pboot.pbatis.model import Model
 
 
 def now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def test_default_model_class_1x(app: Pboot) -> None:

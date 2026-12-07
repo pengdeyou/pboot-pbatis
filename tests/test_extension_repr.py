@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pboot import Pboot
-
 from pboot.pbatis import Pbatis
 
 

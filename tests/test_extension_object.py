@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import typing as t
 
-import pytest
 import pbatis as sa
 import pbatis.orm as sa_orm
-from pboot import Pboot
+import pytest
 from pboot.web.exceptions import HTTPException
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.record_queries import get_recorded_queries
 

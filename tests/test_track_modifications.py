@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import typing as t
 
-import pytest
 import pbatis as sa
 import pbatis.orm as sa_orm
-from pboot import Pboot
+import pytest
 
+from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.track_modifications import before_models_committed
 from pboot.pbatis.track_modifications import models_committed

@@ -7,6 +7,7 @@ from time import perf_counter
 
 import pbatis as sa
 import pbatis.event as sa_event
+
 from pboot import current_app
 from pboot import g
 from pboot import has_app_context

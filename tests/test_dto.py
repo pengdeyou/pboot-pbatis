@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import typing as t
+from dataclasses import FrozenInstanceError
 
-import pytest
 import pbatis as sa
-import pbatis.orm as sa_orm
-from pboot.pbatis import Pbatis
+import pytest
+
 from pboot.pbatis import dto
+from pboot.pbatis import Pbatis
 from pboot.pbatis.stream import map_rows
 
 
@@ -47,7 +48,7 @@ def test_dto_from_rows() -> None:
 
 def test_dto_frozen() -> None:
     row = FrozenRow(1, "a")
-    with pytest.raises(Exception):
+    with pytest.raises(FrozenInstanceError):
         row.title = "b"  # type: ignore[misc]
 
 

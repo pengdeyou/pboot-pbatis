@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import pytest
 import pbatis as sa
 import pbatis.orm as sa_orm
+import pytest
 
 from pboot.pbatis import Pbatis
 

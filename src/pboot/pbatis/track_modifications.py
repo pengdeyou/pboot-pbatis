@@ -5,6 +5,7 @@ import typing as t
 import pbatis as sa
 import pbatis.event as sa_event
 import pbatis.orm as sa_orm
+
 from pboot import current_app
 from pboot import has_app_context
 from pboot.web.signals import Namespace  # type: ignore[attr-defined]
