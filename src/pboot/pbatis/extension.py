@@ -28,6 +28,10 @@ from .query import Query
 from .session import _app_ctx_id
 from .session import Session
 from .sqlcompile import Statement
+
+if t.TYPE_CHECKING:
+    from .fast import JsonStreamResult
+
 from .table import _Table
 
 _O = t.TypeVar("_O", bound=object)  # Based on pbatis.orm._typing.py
@@ -63,6 +67,46 @@ def _get_2x_declarative_bases(
 _DATACLASS_BOOKKEEPING = frozenset(
     {"__dataclass_fields__", "__dataclass_params__", "__dataclass__"}
 )
+
+
+class ClickHouseEngine:
+    """``clickhouse://`` 绑定的「引擎」占位：只服务快通道，不承载 ORM 会话。
+
+    pbatis 没有 clickhouse 方言，``create_engine`` 会直接抛 ``NoSuchModuleError``；
+    可快通道要的只有两样东西——DSN 和方言名，而且两者都只从 ``url`` 上读。于是给一
+    个最小实现：不建连接池，不发一条 SQL，真正的通信全在 Rust 侧按 DSN 现连。
+
+    用到 ORM 会话（``db.session``）时会明确报错，而不是抛一个看着像驱动的
+    ``AttributeError``。
+    """
+
+    def __init__(self, url: t.Any) -> None:
+        self.url = url
+
+    def __repr__(self) -> str:
+        safe = self.url.render_as_string(hide_password=True)
+        return f"<ClickHouseEngine {safe}>"
+
+    @property
+    def dialect(self) -> t.Any:
+        """只够「看名字、看参数风格」用；真正干活是 core 那边按 DSN 现连。"""
+        return types.SimpleNamespace(name="clickhouse", paramstyle="named")
+
+    def _no_orm(self, what: str) -> t.NoReturn:
+        raise RuntimeError(
+            f"ClickHouse 绑定不支持 {what}：pbatis 没有 clickhouse 方言，"
+            "ORM 那条路走不了；请用 db.query_json / db.execute / db.prepare"
+            "（快通道按 DSN 直连 HTTP 接口）"
+        )
+
+    def connect(self, *args: t.Any, **kwargs: t.Any) -> t.Any:
+        self._no_orm("connect()")
+
+    def begin(self, *args: t.Any, **kwargs: t.Any) -> t.Any:
+        self._no_orm("begin()")
+
+    def dispose(self) -> None:
+        return None
 
 
 class Pbatis:
@@ -675,6 +719,13 @@ class Pbatis:
         .. versionchanged:: 3.0
             Renamed from ``create_engine``, this method is internal.
         """
+        url = options.get("url")
+        scheme = str(url).split(":", 1)[0].split("+", 1)[0] if url is not None else ""
+        if scheme == "clickhouse":
+            # 快通道按 DSN 直连；不能交给 create_engine（pbatis 没这个方言）
+            return t.cast(
+                "sa.engine.Engine", ClickHouseEngine(sa.engine.make_url(str(url)))
+            )
         return sa.engine_from_config(options, prefix="")
 
     @property
@@ -1087,6 +1138,47 @@ class Pbatis:
             readonly=readonly,
             fmt=fmt,
             pool=pool,
+        )
+
+    def stream_json(
+        self,
+        sql: str | Statement,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+        fmt: str = "ndjson",
+        chunk: int = 65536,
+        readonly: bool = True,
+    ) -> JsonStreamResult:
+        """分块执行查询，边取边给：用完一块才拿下一块。
+
+        和 :meth:`query_json` 的区别只在「什么时候把字节交出去」——那个要等整个
+        结果集序列化完才返回，这个每攒够 ``chunk`` 字节就交一块。视图里直接
+        ``return db.stream_json(...)`` 就是分块响应（``Transfer-Encoding: chunked``），
+        首字节时间从「查完」提前到「第一块够了」。
+
+        块边界不保证落在行边界上：按 ``fmt="ndjson"`` 用请自己按换行拼，
+        ``fmt="json"`` 时第一块以 ``[`` 开头、最后一块带 ``]``，中途是数组片段。
+
+        .. code-block:: python
+
+            @app.route("/export")
+            def export():
+                return db.stream_json(select(Log).order_by(Log.id), fmt="ndjson")
+
+        返回值带 ``close()``：客户端断开时框架会调它，生产端立刻收手、连接照常
+        归还，不会留在那儿把结果集跑完。别靠丢对象取消——生产端正卡在「等下一块」上。
+        """
+        from .fast import stream_json as _stream_json
+
+        return _stream_json(
+            self,
+            sql,
+            params,
+            bind_key=bind_key,
+            fmt=fmt,
+            chunk=chunk,
+            readonly=readonly,
         )
 
     def insert(

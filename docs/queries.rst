@@ -276,8 +276,11 @@ SQLite / MySQL 由驱动直接给；PostgreSQL 没有 ``last_insert_id``，给�
 自动切：``PBATIS_ARROW`` 取 ``off``（默认，永远 JSON）/ ``auto`` / ``on``。
 ``auto`` 只在「服务端自己就更省」的方言上选 Arrow——目前只有 ClickHouse（它内部
 就是列存，``FORMAT ArrowStream`` 只是换个写法，实测十万行比 JSON 快 46%、体积小
-47%）；PostgreSQL / MySQL / SQLite 要在 Rust 里逐行按列装箱，反而更慢，所以仍走
-JSON。``on`` 是能出就出，出不了（老 core、内存库）安静退回 JSON。
+47%）。PostgreSQL / MySQL / SQLite 要在 Rust 里逐行按列装箱：三点列的扫描实测
+1k 行打平、5k–20k 行慢 10% 上下、100k 行反超 14%，字节稳定少 25%，没有一条能
+指望的拐点，所以不自动开；要 Arrow（典型是浏览器端用 Arrow 表直接画图，省掉
+JSON 解析）就显式 ``fmt="arrow"``。``on`` 是能出就出，出不了（老 core、内存库）
+安静退回 JSON。
 
 也可以按 bind_key 分开配：
 
@@ -302,6 +305,36 @@ JSON。``on`` 是能出就出，出不了（老 core、内存库）安静退回 
 ``fmt="arrow"`` 在不支持的方言上会直接抛 ``ValueError``，不悄悄降级——那种情况是
 调用方写错了，不是环境问题。
 
+
+分块查询（边查边发）
+~~~~~~~~~~~~~~~~~~~~~
+
+一次性取回要先在内存里攒满整个结果，``stream_json`` 不用：
+
+.. code-block:: python
+
+    @app.route("/export")
+    def export():
+        # 视图像这样直接返回就行，框架负责分块发出去
+        return db.stream_json(select(Log).order_by(Log.id), chunk=65536)
+
+拼起来与 ``db.query_json`` 逐字节一致（同样的行序、同样的 JSON 文本），差别只在
+什么时候给。110 MB 结果的端到端实测：首字节从 1.93 s 提前到 0.13 s，进程 RSS
+峰值 160 MB → 71 MB，代价是总时长多 12%（多出的是分块与线程跳的开销）。
+
+返回值是可迭代对象，带 ``close()``：
+
+- 客户端断开时框架会调它，生产端 20 ms 内收手，连接照常归还；PostgreSQL 上还会
+  发 ``CancelRequest``，让库里那条查询立刻停，而不是「断开一个客户端 = 让数据库
+  跑完」。
+- 所以别靠丢对象来取消——生产端正卡在「等下一块」上，不会自己知道。
+
+``fmt`` 默认 ``ndjson``（一行一个对象，适合日志/导出）；``fmt="json"`` 是第一块
+``[``、最后一块 ``]`` 的数组片段，浏览器那边拼起来再 ``JSON.parse`` 也行，但流式
+消费一般用 ndjson 更省事。
+
+视图里也不一定非用它：**同步生成器**同样会分块发（``yield`` 几段就发几段），
+要自己控制格式时更灵活。
 
 Legacy Query Interface
 ----------------------

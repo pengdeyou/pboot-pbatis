@@ -45,7 +45,7 @@ class Statement(t.Protocol):
 
 #: 能走编译桥的方言。ClickHouse 只认 ``{name:Type}`` 命名参数、且类型得由调用方给，
 #: 这一版不做。
-SUPPORTED_BACKENDS = frozenset({"sqlite", "postgresql", "mysql"})
+SUPPORTED_BACKENDS = frozenset({"sqlite", "postgresql", "mysql", "clickhouse"})
 
 _SUFFIX = re.compile(r"^(.*)_(\d+)$")
 
@@ -63,11 +63,13 @@ class _Shape(t.NamedTuple):
     nbinds: int
     #: 占位符名字，按 SQL 里的顺序（补默认值时要拿它对列）
     names: tuple[str, ...]
+    #: 每个占位符的 ClickHouse 类型名（只有 clickhouse 用得上，别的方言留空）
+    types: tuple[str, ...] = ()
 
 
 _CACHE: OrderedDict[t.Any, _Shape] = OrderedDict()
 #: 模板语句（没有自带值、靠每行的 dict 填）的编译结果：SQL + 占位符名字
-_TEMPLATES: dict[t.Any, tuple[str, tuple[str, ...]]] = {}
+_TEMPLATES: dict[t.Any, tuple[str, tuple[str, ...], tuple[str, ...]]] = {}
 _DIALECTS: dict[str, t.Any] = {}
 _LOCK = threading.Lock()
 
@@ -98,7 +100,9 @@ def _dialect_for(backend: str) -> t.Any:
     from pbatis.dialects import postgresql
     from pbatis.dialects import sqlite
 
-    if backend == "sqlite":
+    if backend in ("sqlite", "clickhouse"):
+        # ClickHouse 借 sqlite 的 qmark 编译器出 ``?``，之后由 _ch_casts 改写成
+        # ``{pN:Type}``；CH 没有原生方言包，这样比手写编译器省事也不会走偏。
         dialect = sqlite.dialect()
     elif backend == "mysql":
         dialect = mysql.dialect()
@@ -118,8 +122,7 @@ def _dialect_for(backend: str) -> t.Any:
                 "把调用放进 with app.app_context(): 再试，或直接写 SQL 字符串。"
             )
         raise NotImplementedError(
-            f"{backend} 暂不支持把 ORM 语句编译进快通道；"
-            "直接写 SQL 字符串即可（ClickHouse 还要用 dict 传命名参数）。"
+            f"{backend} 暂不支持把 ORM 语句编译进快通道；直接写 SQL 字符串即可。"
         )
     _DIALECTS[backend] = dialect
     return dialect
@@ -180,6 +183,91 @@ def _position_of(
     return by_key.get(bind.key)
 
 
+# ── ClickHouse：占位符是 ``{name:Type}``，参数走服务端 param_xxx ──────────
+
+
+def _ch_type(sa_type: t.Any) -> str:
+    """SQLAlchemy 类型 → ClickHouse 参数类型名。
+
+    只求「能把值解析进去、与列比较不报类型错」，不求精确对应列声明：整数给
+    ``Int64``（负数也收），浮点/定点给 ``Float64``，时间给 ``DateTime64(6)``
+    （毫秒微秒都吃得下），其余一律 ``String``——ClickHouse 会按它解析文本。
+    """
+    if sa_type is None:
+        return "String"
+    name = type(sa_type).__name__.lower()
+    try:
+        py = sa_type.python_type
+    except (NotImplementedError, AttributeError):
+        py = None
+    if py is int or "int" in name:
+        return "Int64"
+    if py is float or "float" in name or "numeric" in name or "decimal" in name:
+        return "Float64"
+    if py is bool or "bool" in name:
+        return "UInt8"
+    if "datetime" in name:
+        return "DateTime64(6)"
+    if name == "date" or (py is not None and py.__name__ == "date"):
+        return "Date"
+    return "String"
+
+
+def _ch_casts(sql: str, types: t.Sequence[str]) -> str:
+    """把 qmark 的 ``?`` 换成 ``{pN:Type}``，跳过字符串字面量与注释里的问号。"""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    slot = 0
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"', "`"):
+            j = i + 1
+            while j < n:
+                if sql[j] == ch:
+                    if j + 1 < n and sql[j + 1] == ch:  # 重复引号是转义
+                        j += 2
+                        continue
+                    break
+                j += 1
+            out.append(sql[i : j + 1])
+            i = j + 1
+            continue
+        if ch == "-" and sql.startswith("--", i):
+            j = sql.find("\n", i)
+            j = n if j < 0 else j
+            out.append(sql[i:j])
+            i = j
+            continue
+        if ch == "/" and sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(sql[i:j])
+            i = j
+            continue
+        if ch == "?":
+            kind = types[slot] if slot < len(types) else "String"
+            out.append(f"{{p{slot + 1}:{kind}}}")
+            slot += 1
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _to_clickhouse(
+    sql: str, values: t.Sequence[t.Any], types: t.Sequence[str]
+) -> tuple[str, dict[str, t.Any]]:
+    """``(qmark SQL, 位置值)`` → ``({pN:Type} SQL, 命名参数字典)``。"""
+    return _ch_casts(sql, types), {f"p{i + 1}": v for i, v in enumerate(values)}
+
+
+def _ch_types(compiled: t.Any, names: t.Sequence[str]) -> tuple[str, ...]:
+    by_name = {name: bind for bind, name in getattr(compiled, "bind_names", {}).items()}
+    return tuple(_ch_type(getattr(by_name.get(name), "type", None)) for name in names)
+
+
 def _build(stmt: Statement, backend: str, cache_key: t.Any) -> _Shape | None:
     """编译一次，建配方并自检；建不出来就返回 ``None``（调用方退回现编现用）。"""
     compiled = _compile(stmt, backend, for_executemany=is_write(stmt))
@@ -210,7 +298,13 @@ def _build(stmt: Statement, backend: str, cache_key: t.Any) -> _Shape | None:
             return None
         recipe.append((pos, offset))
 
-    shape = _Shape(str(compiled), tuple(recipe), len(binds), tuple(names))
+    shape = _Shape(
+        str(compiled),
+        tuple(recipe),
+        len(binds),
+        tuple(names),
+        _ch_types(compiled, names) if backend == "clickhouse" else (),
+    )
     if not _verify(shape.recipe, binds, names, compiled.construct_params()):
         return None
     return shape
@@ -256,7 +350,9 @@ def _store(key: t.Any, shape: _Shape) -> None:
         _CACHE[key] = shape
 
 
-def _store_template(key: t.Any, value: tuple[str, tuple[str, ...]]) -> None:
+def _store_template(
+    key: t.Any, value: tuple[str, tuple[str, ...], tuple[str, ...]]
+) -> None:
     with _LOCK:
         while len(_TEMPLATES) >= _LIMIT:
             # 形状缓存比模板缓存大一个量级也无所谓，这里只是别让它无限长
@@ -402,7 +498,7 @@ def _fill_defaults(
 
 def _template(
     backend: str, stmt: Statement, keys: t.Iterable[str]
-) -> tuple[str, tuple[str, ...]]:
+) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     """编出「只含给定列」的模板语句，返回 SQL 和占位符名字（按 SQL 顺序）。"""
     ordered = tuple(sorted(keys))
     cache_key = None
@@ -425,7 +521,12 @@ def _template(
         column_keys=ordered if is_write(stmt) else None,
         for_executemany=True,
     )
-    result = (str(compiled), tuple(compiled.positiontup or ()))
+    slots = tuple(compiled.positiontup or ())
+    result = (
+        str(compiled),
+        slots,
+        _ch_types(compiled, slots) if backend == "clickhouse" else (),
+    )
     if key is not None:
         _store_template(key, result)
     return result
@@ -452,7 +553,7 @@ def compile_statement(
         )
 
     if params:
-        sql, names = _template(backend, stmt, params.keys())
+        sql, names, types = _template(backend, stmt, params.keys())
         columns = _columns_of(stmt)
         missing = [
             name
@@ -463,7 +564,10 @@ def compile_statement(
         if missing:
             raise TypeError(f"这条语句还要 {missing} 这几个参数，params 里没有")
         values = [params[name] if name in params else None for name in names]
-        return sql, _fill_defaults(stmt, names, values, set(params))
+        filled = _fill_defaults(stmt, names, values, set(params))
+        if backend == "clickhouse":
+            return _to_clickhouse(sql, filled, types)
+        return sql, filled
 
     cache_key = None
     try:
@@ -482,15 +586,19 @@ def compile_statement(
             if shape is not None:
                 cached = _values(cache_key, shape)
                 if cached is not None:
-                    return shape.sql, _fill_defaults(
-                        stmt, shape.names, cached, _provided(stmt)
-                    )
+                    filled = _fill_defaults(stmt, shape.names, cached, _provided(stmt))
+                    if backend == "clickhouse":
+                        return _to_clickhouse(shape.sql, filled, shape.types)
+                    return shape.sql, filled
 
     compiled = _compile(stmt, backend, for_executemany=is_write(stmt))
     slots = list(compiled.positiontup or ())
     bound = compiled.construct_params()
     fresh = [bound[name] for name in slots]
-    return str(compiled), _fill_defaults(stmt, slots, fresh, _provided(stmt))
+    filled = _fill_defaults(stmt, slots, fresh, _provided(stmt))
+    if backend == "clickhouse":
+        return _to_clickhouse(str(compiled), filled, _ch_types(compiled, slots))
+    return str(compiled), filled
 
 
 def compile_prepared(
@@ -531,12 +639,16 @@ def compile_prepared(
             "要每次传的字段请写成 bindparam(名字)"
         ) from exc
     baked = {name: params[name] for name in names if name not in dynamic}
-    return str(compiled), names, baked, dynamic
+    sql = str(compiled)
+    if backend == "clickhouse":
+        # CH 要的占位符不是 ``?``，prepare 出去的 SQL 得先改写好
+        sql = _ch_casts(sql, _ch_types(compiled, names))
+    return sql, names, baked, dynamic
 
 
 def compile_write_many(
     backend: str, stmt: Statement, rows: t.Iterable[t.Mapping[str, t.Any]]
-) -> tuple[str, list[list[t.Any]]]:
+) -> tuple[str, list[t.Any]]:
     """``insert(T)`` + 一串 dict → ``(SQL, 每行的位置参数)``，一次编译。
 
     每行都要给齐语句要的占位符；缺了直接报错，别让某个参数悄悄绑成 NULL。
@@ -558,10 +670,12 @@ def compile_write_many(
         raise TypeError("给语句时 many 里每一项都要是 dict（列名 → 值）")
 
     keys = set(batch[0])
-    sql, names = _template(backend, stmt, keys)
+    sql, names, types = _template(backend, stmt, keys)
+    if backend == "clickhouse":
+        sql = _ch_casts(sql, types)
     columns = _columns_of(stmt)
     plan = _default_plan(stmt, names, _provided(stmt))
-    out: list[list[t.Any]] = []
+    out: list[t.Any] = []
     for row in batch:
         missing = [
             name
@@ -572,7 +686,13 @@ def compile_write_many(
         if missing:
             raise TypeError(f"这一行少了 {missing} 这几个参数：{row!r}")
         values = [row[name] if name in row else None for name in names]
-        out.append(_fill_plan(values, plan))
+        filled = _fill_plan(values, plan)
+        if backend == "clickhouse":
+            # CH 只认命名参数：位置值换成 {"p1": …}，类型在 SQL 里写死
+            ch_row: dict[str, t.Any] = {f"p{i + 1}": v for i, v in enumerate(filled)}
+            out.append(ch_row)
+        else:
+            out.append(filled)
     return sql, out
 
 

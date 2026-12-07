@@ -241,7 +241,16 @@ class Prepared:
     只用于查询；写语句请直接 ``db.execute`` / ``db.execute_many``。
     """
 
-    __slots__ = ("_db", "_stmt", "_bind_key", "_sql", "_names", "_baked", "_dynamic")
+    __slots__ = (
+        "_db",
+        "_stmt",
+        "_bind_key",
+        "_sql",
+        "_names",
+        "_baked",
+        "_dynamic",
+        "_named",
+    )
 
     def __init__(
         self, db: Pbatis, stmt: Statement, bind_key: str | None = None
@@ -249,9 +258,12 @@ class Prepared:
         self._db = db
         self._stmt = stmt
         self._bind_key = bind_key
+        backend = _dialect_of(db, bind_key)
         self._sql, self._names, self._baked, self._dynamic = compile_prepared(
-            _dialect_of(db, bind_key), stmt
+            backend, stmt
         )
+        # ClickHouse 只认命名参数，values() 得排成 {"pN": 值}
+        self._named = backend == "clickhouse"
 
     @property
     def sql(self) -> str:
@@ -263,8 +275,14 @@ class Prepared:
         """占位符名，按 SQL 里的顺序。"""
         return self._names
 
-    def values(self, params: t.Mapping[str, t.Any] | None = None) -> list[t.Any]:
-        """按占位符顺序排好的参数：``bindparam`` 的现取，其余用编好的常量。"""
+    def values(self, params: t.Mapping[str, t.Any] | None = None) -> t.Any:
+        """按占位符顺序排好的参数：``bindparam`` 的现取，其余用编好的常量。
+
+        ClickHouse 上返回的是 ``{"p1": 值, ...}``（它只认命名参数）。
+        """
+        return _named(self._order(params)) if self._named else self._order(params)
+
+    def _order(self, params: t.Mapping[str, t.Any] | None) -> list[t.Any]:
         dynamic = self._dynamic
         if params is None:
             if dynamic:
@@ -347,6 +365,89 @@ def query_count(
     return t.cast("int", _core().query_count(dsn, sql, params, readonly=readonly))
 
 
+def stream_json(
+    db: Pbatis,
+    sql: str | Statement,
+    params: t.Any = None,
+    *,
+    bind_key: str | None = None,
+    fmt: str = "ndjson",
+    chunk: int = 65536,
+    readonly: bool = True,
+) -> JsonStreamResult:
+    """分块查询：编译一次，之后一块一块地吐 bytes。"""
+    if not isinstance(sql, str):
+        sql, params = _split(db, sql, params, bind_key)
+    dsn = _engine_info(db.engines[bind_key])[0]
+    core_stream = _core().stream_json
+
+    def make() -> t.Iterator[bytes]:
+        return t.cast(
+            "t.Iterator[bytes]",
+            core_stream(dsn, sql, params, fmt=fmt, chunk=chunk, readonly=readonly),
+        )
+
+    # 返回可 close() 的迭代器而不是生成器：客户端中途断开时，框架调 close()，
+    # 生产端 20ms 内收手、连接照常归还。
+    return JsonStreamResult(make)
+
+
+class JsonStreamResult(t.Iterator[bytes]):
+    """分块查询的返回值：惰性、可迭代、可 :meth:`close`。
+
+    第一次取块时才真正建 Rust 那边那条流，所以「视图返回了但服务器还没开始发」
+    的这段时间里一条 SQL 都没出去。``close()`` 是线程安全的：客户端断开时框架
+    在别的线程调它，生产端下一次要发的时候就会发现并收手。
+    """
+
+    __slots__ = ("_make", "_stream", "_closed")
+
+    def __init__(self, make: t.Callable[[], t.Iterator[bytes]]) -> None:
+        self._make = make
+        self._stream: t.Iterator[bytes] | None = None
+        self._closed = False
+
+    def __iter__(self) -> JsonStreamResult:
+        return self
+
+    def __next__(self) -> bytes:
+        if self._closed:
+            # 关过的流不再重开：重开等于又偷偷发一条 SQL
+            raise StopIteration
+        if self._stream is None:
+            self._stream = self._make()
+        return next(self._stream)
+
+    def close(self) -> None:
+        self._closed = True
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+
+    def __del__(self) -> None:  # pragma: no cover - 兜底，不靠它正确性
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - 析构里不能再抛
+            pass
+
+
+def _named(values: list[t.Any]) -> dict[str, t.Any]:
+    """位置值 → ClickHouse 的 ``{"p1": ...}`` 命名参数。"""
+    return {f"p{i + 1}": v for i, v in enumerate(values)}
+
+
+def _ch_execute(db: Pbatis, sql: str, params: t.Any, bind_key: str | None) -> int:
+    """ClickHouse 的写入：没有事务、没有池，一次一条直连就发。
+
+    CH 的 HTTP 接口没有会话状态，``BEGIN`` 直接报错，所以这里绕开写入池，走
+    core 的模块级 ``execute``。想批量快就用一条多值 ``INSERT``。
+    """
+    dsn = _engine_info(db.engines[bind_key])[0]
+    return t.cast("int", _core().execute(dsn, sql, params))
+
+
 def _write_pool(db: Pbatis, bind_key: str | None) -> t.Any:
     dsn = _engine_info(db.engines[bind_key])[0]
     _pooled, size = _pool_settings()
@@ -372,6 +473,8 @@ def execute(
         db.execute(sa.update(Todo).where(Todo.id == 7).values(done=1))
     """
     sql, params = _split_write(db, sql, params, bind_key)
+    if _dialect_of(db, bind_key) == "clickhouse":
+        return _ch_execute(db, sql, params, bind_key)
     return t.cast("int", _write_pool(db, bind_key).execute(sql, params))
 
 
@@ -404,6 +507,12 @@ def insert(
         new_id = db.insert(insert(Todo).values(title="写文档"))
     """
     backend = _engine_info(db.engines[bind_key])[1]
+
+    if backend == "clickhouse":
+        # CH 没有 last_insert_id：写进去就完了，给不出 id（表引擎也不保证唯一）
+        text, values = _split_write(db, sql, params, bind_key)
+        _ch_execute(db, text, values, bind_key)
+        return None
 
     if isinstance(sql, str):
         if backend == "postgresql":
@@ -454,10 +563,23 @@ def execute_many(
             sa.insert(Todo), [{"title": "a"}, {"title": "b"}, {"title": "c"}]
         )
     """
+    backend = _dialect_of(db, bind_key)
+    if backend == "clickhouse":
+        # 没有事务可用，只能一条条发；行数照 CH 的口径累加
+        total = 0
+        if isinstance(sql, str):
+            for one in many:
+                total += _ch_execute(db, sql, one, bind_key)
+            return total
+        sql_text, rows = compile_write_many(backend, sql, many)
+        for one in rows:
+            total += _ch_execute(db, sql_text, one, bind_key)
+        return total
+
     if isinstance(sql, str):
         return t.cast("int", _write_pool(db, bind_key).execute_many(sql, list(many)))
 
-    sql_text, rows = compile_write_many(_dialect_of(db, bind_key), sql, many)
+    sql_text, rows = compile_write_many(backend, sql, many)
     return t.cast("int", _write_pool(db, bind_key).execute_many(sql_text, rows))
 
 

@@ -148,11 +148,20 @@ def test_non_statement_is_rejected(
         db.query_json(123)  # type: ignore[arg-type]
 
 
-def test_clickhouse_is_not_supported() -> None:
+def test_clickhouse_compiles_to_named_params() -> None:
+    # 从前这里断言 NotImplementedError；现在 CH 走 ``{pN:Type}`` 命名参数
     md = sa.MetaData()
     table = sa.Table("t", md, sa.Column("id", sa.Integer))
-    with pytest.raises(NotImplementedError, match="ClickHouse"):
-        compile_statement("clickhouse", sa.select(table.c.id))
+    sql, params = compile_statement("clickhouse", sa.select(table.c.id))
+    assert sql.startswith("SELECT")
+    assert params in ({}, None) or isinstance(params, dict)
+
+
+def test_unknown_dialect_is_not_supported() -> None:
+    md = sa.MetaData()
+    table = sa.Table("t", md, sa.Column("id", sa.Integer))
+    with pytest.raises(NotImplementedError, match="暂不支持"):
+        compile_statement("oracle", sa.select(table.c.id))
 
 
 def test_arrow_accepts_statement(

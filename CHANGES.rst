@@ -1,6 +1,27 @@
 变更记录
 ==========
 
+Version 1.6.0
+-------------
+
+- **``db.stream_json(sql, params=None, *, bind_key=None, fmt="ndjson", chunk=65536, readonly=True)``：
+  分块查询**。返回一个可迭代对象，每块是几百 KB 以内的 ``bytes``，拼起来与
+  ``db.query_json`` 逐字节一致；在视图里 ``return db.stream_json(stmt)`` 就是分块响应，
+  第一个字节在「查完」之前就发出去。内存只占 ``chunk`` 那么多：110 MB 结果的
+  端到端样例里，进程 RSS 峰值 71 MB（一次性取回要 160 MB，回落后还挂着 345 MB）。
+- **返回的是可关闭的迭代器，不是生成器**。客户端断开时框架调 ``close()``，底层
+  立刻取消（PG 会连带发 ``CancelRequest`` 让库里的查询停下）。靠丢对象不管用：
+  生产端会卡在「等下一块」上。
+- **视图返回同步生成器就能分块**：``make_response`` 新增一条分支，把同步可迭代
+  搬成异步迭代器（每块一次线程跳），空行、元组语义都保持原样。
+- **ClickHouse 编译桥**：``sqlcompile`` 支持 ``clickhouse``——ORM 语句编译成
+  ``{p1:Int64}`` 命名参数，``db.execute`` / ``execute_many`` / ``insert`` 直连 CH，
+  ``db.prepare`` 的 ``values()`` 给出 dict。CH 没有事务和自增主键：``db.insert``
+  返回 ``None``，写操作逐行执行、行数累加。
+- 依赖下限提到 ``pbatis-core>=0.11.0``（``stream_json`` / ``JsonStream.close``）。
+- 新增 ``tests/test_stream.py``、``tests/test_arrow_policy.py``、
+  ``tests/test_clickhouse_compile.py``。
+
 Version 1.5.0
 -------------
 
