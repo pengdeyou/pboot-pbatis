@@ -1184,6 +1184,41 @@ class Pbatis:
             self, sql, params, bind_key=bind_key, status_code=status_code
         )
 
+    def rows_response(
+        self,
+        sql: str,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+        fmt: str | None = None,
+        status_code: int = 200,
+    ) -> t.Any:
+        """查询并给出响应对象，出 JSON 还是 Arrow 由配置 ``PBATIS_ARROW`` 定。
+
+        ``PBATIS_ARROW`` 取 ``off``（默认，永远 JSON）/ ``auto``（ClickHouse 这类
+        服务端更省的方言自动走 Arrow）/ ``on``（能出就出）。视图也可以传
+        ``fmt="json"`` 或 ``fmt="arrow"`` 覆盖这一次：
+
+        .. code-block:: python
+
+            app.config["PBATIS_ARROW"] = "auto"
+
+            @app.get("/rows")
+            def rows():
+                return db.rows_response("select id, name from todo order by id")
+        """
+        from .fast import rows_response as _rows_response
+
+        return _rows_response(
+            self, sql, params, bind_key=bind_key, fmt=fmt, status_code=status_code
+        )
+
+    def arrow_mode(self, *, bind_key: str | None = None) -> str:
+        """当前生效的 Arrow 模式：``off`` / ``auto`` / ``on``。"""
+        from .fast import arrow_mode as _arrow_mode
+
+        return _arrow_mode(bind_key=bind_key)
+
     def query_arrow(
         self,
         sql: str,

@@ -143,6 +143,47 @@ SQL 和参数，它把结果直接写成 JSON bytes，Python 这边不建 ``Row`
 ``db.query_json(sql, pool=False)``。小查询实测 P50：SQLite 425 µs → 60 µs、
 PostgreSQL 57 ms → 10 ms、MySQL 38 ms → 6 ms。
 
+列式出口（Arrow）
+~~~~~~~~~~~~~~~~~
+
+同一条路还能出 Arrow IPC stream，前端 ``tableFromIPC()`` 直接拿到列式表，不用
+``JSON.parse`` 再建对象；同样的数据体积通常小三成左右。四种说法：
+
+-   :meth:`.Pbatis.query_arrow` 拿 bytes；
+-   :meth:`.Pbatis.arrow_response` 拿响应对象（content-type 是
+    ``application/vnd.apache.arrow.stream``）；
+-   :meth:`.Pbatis.arrow_available` 问一句这条库能不能出（不连库）；
+-   :meth:`.Pbatis.rows_response` 不用选：出什么由配置决定（见下）。
+
+自动切：``PBATIS_ARROW`` 取 ``off``（默认，永远 JSON）/ ``auto`` / ``on``。
+``auto`` 只在「服务端自己就更省」的方言上选 Arrow——目前只有 ClickHouse（它内部
+就是列存，``FORMAT ArrowStream`` 只是换个写法，实测十万行比 JSON 快 46%、体积小
+47%）；PostgreSQL / MySQL / SQLite 要在 Rust 里逐行按列装箱，反而更慢，所以仍走
+JSON。``on`` 是能出就出，出不了（老 core、内存库）安静退回 JSON。
+
+也可以按 bind_key 分开配：
+
+.. code-block:: python
+
+    app.config["PBATIS_ARROW"] = {"default": "off", "olap": "auto"}
+
+视图里一行，前后端的接口不用改：
+
+.. code-block:: python
+
+    @app.get("/rows")
+    def rows():
+        return db.rows_response("select id, name from todo order by id")
+
+某次想强制指定就传 ``fmt``（适合把 ``?format=`` 透进来做调试开关）：
+
+.. code-block:: python
+
+    return db.rows_response(sql, fmt=request.args.get("format"))
+
+``fmt="arrow"`` 在不支持的方言上会直接抛 ``ValueError``，不悄悄降级——那种情况是
+调用方写错了，不是环境问题。
+
 
 Legacy Query Interface
 ----------------------

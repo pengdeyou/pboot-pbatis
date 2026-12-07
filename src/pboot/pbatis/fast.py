@@ -308,6 +308,128 @@ def arrow_available(db: Pbatis, *, bind_key: str | None = None) -> bool:
     return bool(core.supports_arrow(dsn))
 
 
+#: ``PBATIS_ARROW = "auto"`` 时会自动选 Arrow 的方言。
+#:
+#: 只有 ClickHouse 在这张表里：它自己就是列存，``FORMAT ArrowStream`` 只是换个写法，
+#: 实测十万行比 JSON 快 46%、体积小 47%；其余方言要在 Rust 里逐行按列装箱，反而更慢
+#: （PG 十万行慢 17%），所以 auto 不替它们做主。
+AUTO_ARROW_DIALECTS = frozenset({"clickhouse"})
+
+#: 配置里能用的人来说人话的别名。
+_ARROW_MODE_ALIASES = {
+    "off": "off",
+    "false": "off",
+    "0": "off",
+    "no": "off",
+    "auto": "auto",
+    "on": "on",
+    "true": "on",
+    "1": "on",
+    "yes": "on",
+}
+
+
+def _normalize_mode(value: t.Any) -> str:
+    mode = _ARROW_MODE_ALIASES.get(str(value).strip().lower())
+    if mode is None:
+        raise ValueError(f"PBATIS_ARROW 只能是 off / auto / on，收到的是 {value!r}")
+    return mode
+
+
+def arrow_mode(*, bind_key: str | None = None) -> str:
+    """读应用配置 ``PBATIS_ARROW``：``off`` / ``auto`` / ``on``。
+
+    也支持按 bind_key 分域写：``PBATIS_ARROW = {"default": "off", "olap": "auto"}``。
+    """
+    try:
+        from pboot import current_app
+        from pboot import has_app_context
+    except ImportError:  # pragma: no cover - 只装了 pboot.pbatis 的极端情况
+        return "off"
+    if not has_app_context():
+        return "off"
+    raw = current_app.config.get("PBATIS_ARROW", "off")
+    if isinstance(raw, dict):
+        key = bind_key or "default"
+        raw = raw.get(key, raw.get("*", "off"))
+    return _normalize_mode(raw)
+
+
+def _pick_fmt(mode: str, dialect: str, available: bool, fmt: str | None) -> str:
+    """决定这一次出 JSON 还是 Arrow（纯函数，方便单测）。
+
+    优先级：视图显式要的 ``fmt`` > 配置 ``mode``。
+
+    - ``fmt="json"`` 一定 JSON；``fmt="arrow"`` 在方言不支持时直接报错，
+      不悄悄降级——那是调用方写错了。
+    - ``mode="off"`` 走 JSON（默认，保持升级前后行为一致）。
+    - ``mode="on"`` 能出 Arrow 就出，出不了退回 JSON。
+    - ``mode="auto"`` 只在 :data:`AUTO_ARROW_DIALECTS` 上选 Arrow。
+    """
+    if fmt is not None:
+        want = str(fmt).strip().lower()
+        if want == "json":
+            return "json"
+        if want != "arrow":
+            raise ValueError(f"fmt 只能是 'json' 或 'arrow'，收到的是 {fmt!r}")
+        if not available:
+            raise ValueError(
+                f"{dialect or '这个方言'} 出不了 Arrow（pbatis-core 版本或方言不支持）"
+            )
+        return "arrow"
+    if mode == "on":
+        return "arrow" if available else "json"
+    if mode == "auto":
+        return "arrow" if available and dialect in AUTO_ARROW_DIALECTS else "json"
+    return "json"
+
+
+def _dialect_of(db: Pbatis, bind_key: str | None) -> str:
+    try:
+        return str(db.engines[bind_key].url.get_backend_name())
+    except Exception:  # bind_key 没配：当作没有方言
+        return ""
+
+
+def rows_response(
+    db: Pbatis,
+    sql: str,
+    params: t.Any = None,
+    *,
+    bind_key: str | None = None,
+    fmt: str | None = None,
+    status_code: int = 200,
+) -> t.Any:
+    """一条 SQL 出去，是 JSON 还是 Arrow 由配置决定。
+
+    默认 ``PBATIS_ARROW = "off"``，行为和以前一模一样。改成 ``"auto"`` 后，
+    ClickHouse 这类「服务端自己就能出 Arrow」的库自动走 Arrow，其余库照旧 JSON；
+    改成 ``"on"`` 则是能出就出。视图里想临时指定就传 ``fmt``：
+
+    .. code-block:: python
+
+        @app.get("/rows")
+        def rows():
+            return db.rows_response("select id, name from todo order by id")
+
+        @app.get("/rows/debug")
+        def rows_json():          # ?format=json 这种由视图自己接
+            return db.rows_response(sql, fmt=request.args.get("format"))
+    """
+    dialect = _dialect_of(db, bind_key)
+    chosen = _pick_fmt(
+        arrow_mode(bind_key=bind_key),
+        dialect,
+        arrow_available(db, bind_key=bind_key),
+        fmt,
+    )
+    if chosen == "arrow":
+        return arrow_response(
+            db, sql, params, bind_key=bind_key, status_code=status_code
+        )
+    return json_response(db, sql, params, bind_key=bind_key, status_code=status_code)
+
+
 def query_arrow(
     db: Pbatis,
     sql: str,

@@ -1,6 +1,19 @@
 变更记录
 ==========
 
+Version 1.2.0
+-------------
+
+- 新增 ``db.rows_response()``：一条 SQL 出去，JSON 还是 Arrow 由配置决定，视图
+  不用再选方法。
+- 新增配置 ``PBATIS_ARROW``：``off``（默认，永远 JSON，与升级前完全一致）/
+  ``auto`` / ``on``，支持按 bind_key 写字典。``auto`` 只对 ClickHouse 这类服务端
+  自己就能出 Arrow 的方言生效（十万行实测比 JSON 快 46%、体积小 47%），其余方言
+  仍走 JSON——它们在 Rust 里逐行装箱，反而更慢。
+- 新增 ``db.arrow_mode()``，返回当前生效的模式。
+- ``rows_response(..., fmt="json"|"arrow")`` 可单次覆盖配置；``fmt="arrow"`` 在不
+  支持的方言上直接 ``ValueError``，不悄悄降级。
+
 Version 1.1.8
 -------------
 
