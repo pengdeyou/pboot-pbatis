@@ -1,6 +1,13 @@
 变更记录
 ==========
 
+Version 1.1.8
+-------------
+
+- ClickHouse 也走 Arrow 了（``pbatis-core 0.9.2`` 用服务端 ``FORMAT ArrowStream``
+  直出），``arrow_available()`` 现在是四个方言全 True。
+- ``fast`` 额外依赖注释更新：Arrow 出口要 ``pbatis-core>=0.9.2``。
+
 Version 1.1.7
 -------------
 

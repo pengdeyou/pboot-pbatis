@@ -304,7 +304,7 @@ def arrow_available(db: Pbatis, *, bind_key: str | None = None) -> bool:
         dsn = _dsn_of(db.engines[bind_key])
     except Exception:  # bind_key 没配、内存库：都不能出 Arrow
         return False
-    # 方言能力位（sqlite / postgres / mysql 都是 True，clickhouse 是 False）
+    # 方言能力位：sqlite / postgres / mysql / clickhouse 都是 True
     return bool(core.supports_arrow(dsn))
 
 
