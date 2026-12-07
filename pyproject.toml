@@ -1,6 +1,6 @@
 [project]
 name = "pboot-pbatis"
-version = "1.1.5"
+version = "1.1.6"
 description = "Add pbatis ORM support to your Pboot application."
 readme = "README.md"
 license = { file = "LICENSE.txt" }

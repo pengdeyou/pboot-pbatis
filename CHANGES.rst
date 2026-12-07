@@ -1,6 +1,13 @@
 变更记录
 ==========
 
+Version 1.1.6
+-------------
+
+- 1.1.5 的 ``typing`` 任务红了一格：``fast.query_arrow`` 里对 ``core.query_arrow``
+  的返回值多套了一层 ``t.cast``，mypy 的 ``redundant-cast`` 直接判死。去掉即可，
+  行为不变（纯类型标注问题，wheel 内容等价）。
+
 Version 1.1.5
 -------------
 
