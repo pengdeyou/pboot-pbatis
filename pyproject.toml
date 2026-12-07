@@ -101,7 +101,9 @@ source = ["src", "*/site-packages"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["src", "tests"]
+# 只查 src：tests 里大量 ``Row(...)`` 依赖 pbatis.dto 的 dataclass 转换，
+# 上游还没标 ``@dataclass_transform``，等到位后再把 tests 加回来。
+files = ["src"]
 show_error_codes = true
 pretty = true
 strict = true
@@ -109,6 +111,11 @@ strict = true
 disable_error_code = ["name-defined"]
 # db.Model is Any
 disallow_subclassing_any = false
+
+[[tool.mypy.overrides]]
+# Rust 扩展，typing 组里默认不装它，也没有 stub
+module = ["pbatis_core"]
+ignore_missing_imports = true
 
 [tool.pyright]
 pythonVersion = "3.8"

@@ -696,7 +696,7 @@ class Pbatis:
 
         .. versionadded:: 3.0
         """
-        app = current_app._get_current_object()  # type: ignore[attr-defined]
+        app = current_app._get_current_object()
 
         if app not in self._app_engines:
             raise RuntimeError(
@@ -774,7 +774,7 @@ class Pbatis:
         if value is None:
             abort(404, description=description)
 
-        return value
+        return t.cast("_O", value)
 
     def first_or_404(
         self, statement: sa.sql.Select[t.Any], *, description: str | None = None

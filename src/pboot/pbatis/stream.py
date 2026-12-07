@@ -48,13 +48,13 @@ def dtos(
     if batch is None:
         fast = getattr(session, "dtos", None)
         if fast is not None:
-            return fast(statement, dto_class)
+            return t.cast("list[_T]", fast(statement, dto_class))
 
     result = _execute(session, statement, batch)
 
     try:
         keys = tuple(result.keys())
-        return map_rows(dto_class, result.all(), keys)
+        return t.cast("list[_T]", map_rows(dto_class, result.all(), keys))
     finally:
         result.close()
 
@@ -80,6 +80,6 @@ def stream(
             if dto_class is None:
                 yield list(part)
             else:
-                yield map_rows(dto_class, part, keys)
+                yield t.cast("list[_T]", map_rows(dto_class, part, keys))
     finally:
         result.close()

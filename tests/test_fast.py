@@ -269,3 +269,32 @@ def test_readonly_pool_still_rejects_writes(
     pool = fast._pool_for(f"sqlite:///{tmp_path / 'fast.db'}", True, 8)
     with pytest.raises(Exception, match="只读"):
         pool.execute("delete from item")
+
+
+def test_concurrent_writes_share_the_write_pool(
+    file_app: Pboot, file_db: Pbatis
+) -> None:
+    """8 条线程同时写同一个 sqlite 文件：靠池 + busy_timeout，不该报 BUSY。"""
+    import threading
+
+    errors: list[BaseException] = []
+
+    def worker(k: int) -> None:
+        try:
+            with file_app.app_context():
+                for i in range(20):
+                    file_db.execute(
+                        "insert into item (title) values (?)", [f"c{k}-{i}"]
+                    )
+        except BaseException as exc:  # noqa: BLE001 - 线程里只负责回传
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(k,)) for k in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+
+    assert errors == []
+    with file_app.app_context():
+        assert file_db.query_count("select * from item where title like 'c%'") == 160

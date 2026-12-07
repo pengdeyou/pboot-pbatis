@@ -33,4 +33,4 @@ class _Table(sa.Table):
     def __init__(
         self, name: str, *args: sa_sql_schema.SchemaItem, **kwargs: t.Any
     ) -> None:
-        super().__init__(name, *args, **kwargs)  # type: ignore[arg-type]
+        super().__init__(name, *args, **kwargs)  # type: ignore[call-overload]

@@ -23,8 +23,8 @@ try:  # pbatis >= 1.2
     from pbatis.dto import dto
     from pbatis.dto import map_rows
 except ImportError:  # pragma: no cover - 旧版 pbatis
-    from ._dto_compat import DTO
+    from ._dto_compat import DTO  # type: ignore[assignment]
     from ._dto_compat import dto
-    from ._dto_compat import map_rows
+    from ._dto_compat import map_rows  # type: ignore[assignment]
 
 __all__ = ["DTO", "dto", "map_rows"]

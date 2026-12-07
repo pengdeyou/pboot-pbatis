@@ -31,6 +31,7 @@ import typing as t
 __all__ = ["DTO", "dto", "map_rows"]
 
 _T = t.TypeVar("_T", bound="DTO")
+_T2 = t.TypeVar("_T2", bound=type)
 
 
 class DTO:
@@ -72,8 +73,9 @@ class DTO:
         return f"{type(self).__name__}({body})"
 
 
+@t.dataclass_transform()
 def dto(
-    cls: type | None = None,
+    cls: _T2 | None = None,
     /,
     *,
     frozen: bool = False,
@@ -85,19 +87,19 @@ def dto(
     区别只是省掉一层继承：类本身不带 ORM 基类，也不进 metadata。
     """
 
-    def wrap(target: type) -> type:
-        built = dataclasses.dataclass(  # type: ignore[call-overload]
+    def wrap(target: _T2) -> _T2:
+        built: t.Any = dataclasses.dataclass(
             target, slots=True, frozen=frozen, kw_only=kw_only
         )
-        fields = tuple(f.name for f in dataclasses.fields(built))
-        built._dto_fields = fields
-        built.DTO = DTO  # type: ignore[attr-defined]
-        built.from_row = classmethod(DTO.from_row.__func__)  # type: ignore[attr-defined]
-        built.from_rows = classmethod(DTO.from_rows.__func__)  # type: ignore[attr-defined]
-        built.to_dict = DTO.to_dict  # type: ignore[attr-defined]
-        built.keys = classmethod(DTO.keys.__func__)  # type: ignore[attr-defined]
-        built.__repr__ = DTO.__repr__  # type: ignore[attr-defined]
-        return built
+        # 动态挂方法：对 Any 做 setattr，不用为每条挂载写 ``# type: ignore``
+        built._dto_fields = tuple(f.name for f in dataclasses.fields(built))
+        built.DTO = DTO
+        built.from_row = classmethod(t.cast("t.Any", DTO.from_row).__func__)
+        built.from_rows = classmethod(t.cast("t.Any", DTO.from_rows).__func__)
+        built.to_dict = DTO.to_dict
+        built.keys = classmethod(t.cast("t.Any", DTO.keys).__func__)
+        built.__repr__ = DTO.__repr__
+        return t.cast("_T2", built)
 
     if cls is None:
         return wrap
@@ -114,7 +116,7 @@ def map_rows(
     列名与字段名完全同序时走位置解包（最快），否则按名字重排；有字段在结果集里
     找不到就抛 ``TypeError``——静默补 ``None`` 只会让 bug 跑到更远的地方。
     """
-    fields = dto_class._dto_fields  # type: ignore[attr-defined]
+    fields = dto_class._dto_fields
     mapping = tuple(keys)
 
     if mapping[: len(fields)] == fields and len(mapping) == len(fields):

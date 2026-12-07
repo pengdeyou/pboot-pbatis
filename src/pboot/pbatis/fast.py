@@ -66,7 +66,7 @@ def _dsn_of(engine: t.Any) -> str:
             "请改用文件库（sqlite:///path/to.db）或普通 session 查询。"
         )
     # 密码要留给 core 建连接，不能 hide
-    return url.render_as_string(hide_password=False)
+    return t.cast("str", url.render_as_string(hide_password=False))
 
 
 def _core() -> t.Any:
@@ -134,8 +134,12 @@ def query_json(
     if pool is not None:
         pooled = pool
     if pooled:
-        return _pool_for(dsn, readonly, size).query_json(sql, params, fmt=fmt)
-    return _core().query_json(dsn, sql, params, fmt=fmt, readonly=readonly)
+        pool_ = _pool_for(dsn, readonly, size)
+        return t.cast("bytes", pool_.query_json(sql, params, fmt=fmt))
+    return t.cast(
+        "bytes",
+        _core().query_json(dsn, sql, params, fmt=fmt, readonly=readonly),
+    )
 
 
 def query_count(
@@ -150,8 +154,9 @@ def query_count(
     dsn = _dsn_of(db.engines[bind_key])
     pooled, size = _pool_settings()
     if pooled:
-        return _pool_for(dsn, readonly, size).query_count(sql, params)
-    return _core().query_count(dsn, sql, params, readonly=readonly)
+        pool_ = _pool_for(dsn, readonly, size)
+        return t.cast("int", pool_.query_count(sql, params))
+    return t.cast("int", _core().query_count(dsn, sql, params, readonly=readonly))
 
 
 def _write_pool(db: Pbatis, bind_key: str | None) -> t.Any:
@@ -171,7 +176,7 @@ def execute(
 
         n = db.execute("update todo set done = 1 where id = ?", [7])
     """
-    return _write_pool(db, bind_key).execute(sql, params)
+    return t.cast("int", _write_pool(db, bind_key).execute(sql, params))
 
 
 def execute_many(
@@ -181,7 +186,8 @@ def execute_many(
 
     整批在一个事务里：中途任何一条失败，前面写的全部回滚。
     """
-    return _write_pool(db, bind_key).execute_many(sql, list(many))
+    pool_ = _write_pool(db, bind_key)
+    return t.cast("int", pool_.execute_many(sql, list(many)))
 
 
 def transaction(db: Pbatis, *, bind_key: str | None = None) -> _Tx:
@@ -214,16 +220,16 @@ class _Tx:
         self._bind_key = bind_key
 
     def execute(self, sql: str, params: t.Any = None) -> int:
-        return self._tx.execute(sql, params)
+        return t.cast("int", self._tx.execute(sql, params))
 
     def execute_many(self, sql: str, many: t.Iterable[t.Any]) -> int:
-        return self._tx.execute_many(sql, list(many))
+        return t.cast("int", self._tx.execute_many(sql, list(many)))
 
     def query_json(self, sql: str, params: t.Any = None, *, fmt: str = "json") -> bytes:
-        return self._tx.query_json(sql, params, fmt=fmt)
+        return t.cast("bytes", self._tx.query_json(sql, params, fmt=fmt))
 
     def query_count(self, sql: str, params: t.Any = None) -> int:
-        return self._tx.query_count(sql, params)
+        return t.cast("int", self._tx.query_count(sql, params))
 
     def json_response(
         self, sql: str, params: t.Any = None, *, status_code: int = 200
@@ -243,14 +249,19 @@ class _Tx:
     @property
     def active(self) -> bool:
         """事务是否还没收尾。"""
-        return self._tx.active
+        return t.cast("bool", self._tx.active)
 
     def __enter__(self) -> _Tx:
         self._tx.__enter__()
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> bool:
-        return self._tx.__exit__(exc_type, exc, tb)
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: t.Any,
+    ) -> bool:
+        return t.cast("bool", self._tx.__exit__(exc_type, exc, tb))
 
 
 def json_response(

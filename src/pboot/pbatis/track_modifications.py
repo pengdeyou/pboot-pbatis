@@ -60,7 +60,7 @@ def _before_commit(session: Session) -> None:
     if not has_app_context():
         return
 
-    app = current_app._get_current_object()  # type: ignore[attr-defined]
+    app = current_app._get_current_object()
 
     if not app.config["PBATIS_TRACK_MODIFICATIONS"]:
         return
@@ -74,7 +74,7 @@ def _after_commit(session: Session) -> None:
     if not has_app_context():
         return
 
-    app = current_app._get_current_object()  # type: ignore[attr-defined]
+    app = current_app._get_current_object()
 
     if not app.config["PBATIS_TRACK_MODIFICATIONS"]:
         return
