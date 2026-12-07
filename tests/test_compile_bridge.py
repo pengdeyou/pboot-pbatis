@@ -92,9 +92,7 @@ def test_limit_and_offset_take_their_own_values(
         assert json.loads(db.query_json(stmt)) == [{"id": 2}, {"id": 3}]
 
 
-def test_in_expands_per_length(
-    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
-) -> None:
+def test_in_expands_per_length(file_app: Pboot, db_item: tuple[Pbatis, t.Any]) -> None:
     db, Item = db_item
     with file_app.app_context():
         two = db.query_json(sa.select(Item.id).where(Item.id.in_([1, 2])))
@@ -116,9 +114,7 @@ def test_cache_reuses_shape_but_not_values(
     assert json.loads(second) == [{"id": 4}]
 
 
-def test_aggregate_and_where(
-    file_app: Pboot, db_item: tuple[Pbatis, t.Any]
-) -> None:
+def test_aggregate_and_where(file_app: Pboot, db_item: tuple[Pbatis, t.Any]) -> None:
     db, Item = db_item
     stmt = sa.select(sa.func.count()).select_from(Item).where(Item.title != "t0")
     with file_app.app_context():
@@ -129,9 +125,7 @@ def test_named_bindparam_falls_back(
     file_app: Pboot, db_item: tuple[Pbatis, t.Any]
 ) -> None:
     db, Item = db_item
-    stmt = (
-        sa.select(Item.id).where(Item.id == sa.bindparam("target")).params(target=3)
-    )
+    stmt = sa.select(Item.id).where(Item.id == sa.bindparam("target")).params(target=3)
     with file_app.app_context():
         assert json.loads(db.query_json(stmt)) == [{"id": 3}]
 
