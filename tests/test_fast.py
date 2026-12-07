@@ -179,3 +179,93 @@ def test_missing_database_file_says_so(file_app: Pboot, tmp_path: Path) -> None:
 
     with file_app.app_context(), pytest.raises(RuntimeError, match="nope.db"):
         db.query_json("select 1")
+
+
+def test_execute_returns_affected_rows(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        assert file_db.execute("update item set title = 'x' where id <= ?", [2]) == 2
+        assert file_db.query_count("select * from item where title = 'x'") == 2
+        assert file_db.execute("insert into item (title) values (?)", ["new"]) == 1
+
+
+def test_execute_many_runs_in_one_transaction(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        n = file_db.execute_many(
+            "insert into item (id, title) values (?, ?)",
+            [(10, "a"), (11, "b"), (12, "c")],
+        )
+        assert n == 3
+        assert file_db.query_count("select * from item where id >= 10") == 3
+
+
+def test_execute_many_rolls_back_the_whole_batch(
+    file_app: Pboot, file_db: Pbatis
+) -> None:
+    """第三条撞主键：前两条也不能留下来。"""
+    with file_app.app_context(), pytest.raises(Exception):
+        file_db.execute_many(
+            "insert into item (id, title) values (?, ?)",
+            [(20, "a"), (21, "b"), (1, "dup")],
+        )
+    with file_app.app_context():
+        assert file_db.query_count("select * from item where id >= 20") == 0
+
+
+def test_transaction_commits_and_is_visible(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        with file_db.transaction() as tx:
+            assert tx.execute("insert into item (title) values (?)", ["tx"]) == 1
+            # 事务里看得见自己没提交的数据
+            assert tx.query_count("select * from item where title = 'tx'") == 1
+        assert file_db.query_count("select * from item where title = 'tx'") == 1
+
+
+def test_transaction_rolls_back_on_error(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        with pytest.raises(RuntimeError):
+            with file_db.transaction() as tx:
+                tx.execute("insert into item (title) values (?)", ["boom"])
+                raise RuntimeError("boom")
+        assert file_db.query_count("select * from item where title = 'boom'") == 0
+
+
+def test_transaction_manual_rollback(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        tx = file_db.transaction()
+        tx.execute("insert into item (title) values (?)", ["manual"])
+        assert tx.active
+        tx.rollback()
+        assert not tx.active
+        assert file_db.query_count("select * from item where title = 'manual'") == 0
+
+
+def test_transaction_query_json_inside(file_app: Pboot, file_db: Pbatis) -> None:
+    with file_app.app_context():
+        with file_db.transaction() as tx:
+            tx.execute("insert into item (id, title) values (?, ?)", [99, "inside"])
+            assert json.loads(tx.query_json("select title from item where id = 99")) == [
+                {"title": "inside"}
+            ]
+
+
+def test_write_pool_is_separate_from_read_pool(
+    file_app: Pboot, file_db: Pbatis
+) -> None:
+    from pboot.pbatis import fast
+
+    with file_app.app_context():
+        fast.close_pools()
+        file_db.query_json("select 1")
+        assert len(fast._POOLS) == 1
+        file_db.execute("update item set title = 'y' where id = 1")
+        assert len(fast._POOLS) == 2  # 读写各一只池，别互相挤占
+
+
+def test_readonly_pool_still_rejects_writes(
+    file_app: Pboot, file_db: Pbatis, tmp_path: Path
+) -> None:
+    from pboot.pbatis import fast
+
+    pool = fast._pool_for(f"sqlite:///{tmp_path / 'fast.db'}", True, 8)
+    with pytest.raises(Exception, match="只读"):
+        pool.execute("delete from item")

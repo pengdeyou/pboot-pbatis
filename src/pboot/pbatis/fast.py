@@ -1,4 +1,4 @@
-"""原生快通道：只读查询直出 JSON bytes，中间不建 Python 对象。
+"""原生快通道：查询直出 JSON bytes，写与事务也走同一条路。
 
 普通路径是 ``session.execute(...)`` → ``Row`` 对象 → 映射/dict → ``json.dumps``，
 一条 6 万行的查询里绝大部分时间花在造对象和再序列化上。这里的做法是把整段
@@ -9,9 +9,17 @@ JSON bytes 返回。
 :func:`json_response` 给一个已经能直接返回的响应对象（走 RSGI 的
 ``response_json`` 终态，content-length 由服务端补）。
 
+写与事务：
+
+* :func:`execute` 发单条写语句，返回影响行数；
+* :func:`execute_many` 同一语句跑多组参数，整体一个事务；
+* :func:`transaction` 借一条连接开事务，``with`` 块正常结束提交、抛异常回滚。
+  事务里可以接着执行写和查询，看到的都是自己未提交的数据。
+
 约束：
 
-* **只读**。这条路没有事务、没有 flush，写语句会报错；
+* 写与事务走**读写池**（同一 dsn 的另一只池，读写互不挤占），
+  不走 SQLAlchemy 的 session，所以和 ``db.session`` 里未 flush 的改动互不可见；
 * dsn 取自 SQLAlchemy ``Engine`` 的 url，驱动后缀（``+pysqlite`` 等）由
   ``pbatis-core`` 归一化；
 * SQLite 的 ``:memory:`` 不共享连接，这条路走不了——原生侧另开一条连接就是另
@@ -31,6 +39,9 @@ __all__ = [
     "native_available",
     "query_json",
     "query_count",
+    "execute",
+    "execute_many",
+    "transaction",
     "json_response",
     "close_pools",
 ]
@@ -64,7 +75,7 @@ def _core() -> t.Any:
     return core
 
 
-#: 池按 (dsn, readonly, max_size) 缓存；进程内共享，fork 后由扩展自己清空连接。
+#: 池按 (dsn, readonly, max_size) 缓存；读写各一只，进程内共享，fork 后由扩展自己清空连接。
 _POOLS: dict[tuple[str, bool, int], t.Any] = {}
 _POOLS_LOCK = threading.Lock()
 
@@ -139,6 +150,99 @@ def query_count(
     if pooled:
         return _pool_for(dsn, readonly, size).query_count(sql, params)
     return _core().query_count(dsn, sql, params, readonly=readonly)
+
+
+def _write_pool(db: Pbatis, bind_key: str | None) -> t.Any:
+    dsn = _dsn_of(db.engines[bind_key])
+    _pooled, size = _pool_settings()
+    return _pool_for(dsn, False, size)
+
+
+def execute(db: Pbatis, sql: str, params: t.Any = None, *, bind_key: str | None = None) -> int:
+    """执行一条写语句（INSERT / UPDATE / DELETE / DDL），返回影响行数。
+
+    DDL 返回 0。跑在读写池上，自动提交；要成组提交请用 :func:`transaction`。
+
+    .. code-block:: python
+
+        n = db.execute("update todo set done = 1 where id = ?", [7])
+    """
+    return _write_pool(db, bind_key).execute(sql, params)
+
+
+def execute_many(
+    db: Pbatis, sql: str, many: t.Iterable[t.Any], *, bind_key: str | None = None
+) -> int:
+    """同一条语句跑多组参数，返回影响行数之和。
+
+    整批在一个事务里：中途任何一条失败，前面写的全部回滚。
+    """
+    return _write_pool(db, bind_key).execute_many(sql, list(many))
+
+
+def transaction(db: Pbatis, *, bind_key: str | None = None) -> "_Tx":
+    """开一个事务，返回可以 ``with`` 的句柄。
+
+    .. code-block:: python
+
+        with db.transaction() as tx:
+            tx.execute("update account set balance = balance - ? where id = ?", [100, 1])
+            tx.execute("update account set balance = balance + ? where id = ?", [100, 2])
+
+    ``with`` 正常退出提交，抛异常回滚；忘写 ``with`` 也可以手动
+    ``tx.commit()`` / ``tx.rollback()``，对象销毁时未结束的事务会自动回滚。
+    """
+    tx = _write_pool(db, bind_key).transaction()
+    return _Tx(tx, bind_key)
+
+
+class _Tx:
+    """事务句柄：core 的 Transaction 外加一层 ``json_response`` 便利方法。"""
+
+    __slots__ = ("_tx", "_bind_key")
+
+    def __init__(self, tx: t.Any, bind_key: str | None) -> None:
+        self._tx = tx
+        self._bind_key = bind_key
+
+    def execute(self, sql: str, params: t.Any = None) -> int:
+        return self._tx.execute(sql, params)
+
+    def execute_many(self, sql: str, many: t.Iterable[t.Any]) -> int:
+        return self._tx.execute_many(sql, list(many))
+
+    def query_json(self, sql: str, params: t.Any = None, *, fmt: str = "json") -> bytes:
+        return self._tx.query_json(sql, params, fmt=fmt)
+
+    def query_count(self, sql: str, params: t.Any = None) -> int:
+        return self._tx.query_count(sql, params)
+
+    def json_response(
+        self, sql: str, params: t.Any = None, *, status_code: int = 200
+    ) -> t.Any:
+        from pboot.web import json_bytes_response
+
+        return json_bytes_response(
+            self.query_json(sql, params), status_code=status_code
+        )
+
+    def commit(self) -> None:
+        self._tx.commit()
+
+    def rollback(self) -> None:
+        self._tx.rollback()
+
+    @property
+    def active(self) -> bool:
+        """事务是否还没收尾。"""
+        return self._tx.active
+
+    def __enter__(self) -> "_Tx":
+        self._tx.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        return self._tx.__exit__(exc_type, exc, tb)
 
 
 def json_response(

@@ -1091,6 +1091,60 @@ class Pbatis:
             pool=pool,
         )
 
+    def execute(
+        self,
+        sql: str,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+    ) -> int:
+        """走原生通道执行一条写语句，返回影响行数（DDL 给 0）。
+
+        自动提交，跑在读写池上；``db.execute`` 与 ``db.session`` 是两套连接，
+        互相看不到对方未提交的数据。
+
+        .. code-block:: python
+
+            n = db.execute("update todo set done = 1 where id = ?", [7])
+        """
+        from .fast import execute as _execute
+
+        return _execute(self, sql, params, bind_key=bind_key)
+
+    def execute_many(
+        self,
+        sql: str,
+        many: t.Iterable[t.Any],
+        *,
+        bind_key: str | None = None,
+    ) -> int:
+        """同一条语句跑多组参数，整批一个事务；返回影响行数之和。
+
+        .. code-block:: python
+
+            db.execute_many(
+                "insert into todo(title) values (?)", [["a"], ["b"], ["c"]]
+            )
+        """
+        from .fast import execute_many as _execute_many
+
+        return _execute_many(self, sql, many, bind_key=bind_key)
+
+    def transaction(self, *, bind_key: str | None = None) -> t.Any:
+        """开一个原生事务，返回可以 ``with`` 的句柄。
+
+        ``with`` 正常退出提交、抛异常回滚。事务里可以写也可以查。
+
+        .. code-block:: python
+
+            with db.transaction() as tx:
+                tx.execute("update account set balance = balance - ? where id = ?", [100, 1])
+                tx.execute("update account set balance = balance + ? where id = ?", [100, 2])
+        """
+        from .fast import transaction as _transaction
+
+        return _transaction(self, bind_key=bind_key)
+
     def query_count(
         self,
         sql: str,

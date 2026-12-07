@@ -94,7 +94,7 @@ You can add a custom message to the 404 error:
 Native fast path
 ----------------
 
-装配了 ``pbatis-core``（Rust 扩展）时，只读查询可以整条下沉到原生侧：给 dsn、
+装配了 ``pbatis-core``（Rust 扩展）时，查询可以整条下沉到原生侧：给 dsn、
 SQL 和参数，它把结果直接写成 JSON bytes，Python 这边不建 ``Row``、也不
 ``json.dumps``。适合“接口就是把一张表原样吐出去”的场景。
 
@@ -112,8 +112,28 @@ SQL 和参数，它把结果直接写成 JSON bytes，Python 这边不建 ``Row`
     ``content-length``，一次 FFI 写出；
 -   :meth:`.Pbatis.query_count` 只要行数。
 
-参数用 ``?`` 位置式（序列）或 ``:name`` 命名式（dict）。这条路没有事务、没有
-flush，只给只读查询用；SQLite 的 ``:memory:`` 库不共享连接，走不了。
+参数用 ``?`` 位置式（序列）或 ``:name`` 命名式（dict）。SQLite 的 ``:memory:``
+库不共享连接，走不了。
+
+写和事务也在这条路上，走读写池（与只读池分开，读写互不挤占）：
+
+.. code-block:: python
+
+    # 单条写，自动提交，返回影响行数（DDL 给 0）
+    db.execute("update todo set done = 1 where id = ?", [7])
+
+    # 一条语句跑多组参数，整批一个事务：有一条失败就全退
+    db.execute_many("insert into todo (title) values (?)", [["a"], ["b"]])
+
+    # 事务：正常退出提交，抛异常回滚，事务里可以接着写和查
+    with db.transaction() as tx:
+        tx.execute("update account set balance = balance - ? where id = ?", [100, 1])
+        tx.execute("update account set balance = balance + ? where id = ?", [100, 2])
+        rows = tx.query_json("select balance from account where id = ?", [1])
+
+这条路和 ``db.session`` 是两套连接：session 里没 flush 的改动它看不见，反过来
+它提交的数据 session 也要重新查才看得到。两件事混用时要明确分工——接口层用原生
+通道直出、后台逻辑用 session 走 ORM。
 
 实测（60 000 行 × 4 列，SQLite，RSGI，串行请求 P50）：常规
 ``select`` + ``json.dumps`` 约 950 ms，``db.query_json`` 约 100 ms。
