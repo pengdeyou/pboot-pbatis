@@ -1,6 +1,18 @@
 变更记录
 ==========
 
+Version 1.1.2
+-------------
+
+- 静态类型检查转绿：mypy 跑 ``src`` 零报错（CI 的 ``typing`` job 之前是红的）。
+  做法是给源码 tree 里的 ``src/pboot/__init__.py`` 命名空间 shim 加 PEP 562
+  ``__getattr__``——它会挡住真正的 ``pboot`` 包，导致 ``from pboot import Pboot``
+  在类型检查时解析不到。
+- ``fast`` 里对 ``pbatis_core`` 的调用补 ``cast``（Rust 扩展没有 stub），
+  ``_Tx.__exit__`` 补全注解。
+- 新增并发写回归用例：8 线程 × 20 次 ``db.execute`` 写同一个 SQLite 文件，
+  验证池复用与 ``busy_timeout`` 不会抛 SQLITE_BUSY。
+
 Version 1.1.1
 -------------
 
