@@ -1184,6 +1184,66 @@ class Pbatis:
             self, sql, params, bind_key=bind_key, status_code=status_code
         )
 
+    def query_arrow(
+        self,
+        sql: str,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+        readonly: bool = True,
+        pool: bool | None = None,
+    ) -> bytes:
+        """同 :meth:`query_json`，但给的是 Arrow IPC stream bytes。
+
+        列式格式：同样的数据比 JSON 小约三成，前端用 Arrow JS
+        ``tableFromIPC()`` 直接解出表对象，不经过 ``JSON.parse``。服务端编码比
+        JSON 慢一些（每行都要按列装箱），所以默认仍走 :meth:`query_json`，
+        大结果集、前端要算的场景再切这条。
+
+        .. code-block:: python
+
+            raw = db.query_arrow("select id, name from todo order by id")
+        """
+        from .fast import query_arrow as _query_arrow
+
+        return _query_arrow(
+            self,
+            sql,
+            params,
+            bind_key=bind_key,
+            readonly=readonly,
+            pool=pool,
+        )
+
+    def arrow_response(
+        self,
+        sql: str,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+        status_code: int = 200,
+    ) -> t.Any:
+        """查询并直接给出 Arrow 响应对象，视图里 ``return`` 即可。
+
+        content-type 是 ``application/vnd.apache.arrow.stream``，前端：
+
+        .. code-block:: javascript
+
+            const res = await fetch("/todo/arrow");
+            const table = tableFromIPC(await res.arrayBuffer());
+        """
+        from .fast import arrow_response as _arrow_response
+
+        return _arrow_response(
+            self, sql, params, bind_key=bind_key, status_code=status_code
+        )
+
+    def arrow_available(self, *, bind_key: str | None = None) -> bool:
+        """这条库能不能出 Arrow（pbatis-core 版本 + 方言都支持才算）。"""
+        from .fast import arrow_available as _arrow_available
+
+        return _arrow_available(self, bind_key=bind_key)
+
     def __getattr__(self, name: str) -> t.Any:
         if name == "relation":
             return self._relation

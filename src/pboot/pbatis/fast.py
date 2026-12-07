@@ -290,17 +290,21 @@ def json_response(
     )
 
 
-def arrow_available(db: Pbatis) -> bool:
-    """这只库能不能出 Arrow（取决于 pbatis-core 版本与方言）。"""
+def arrow_available(db: Pbatis, *, bind_key: str | None = None) -> bool:
+    """这只库能不能出 Arrow（取决于 pbatis-core 版本与方言）。
+
+    只做探测，不真的查：``ImportError``、没有 ``query_arrow``、内存库都算不行。
+    前端可以先打一个 ``/capabilities`` 之类的端点问一句，再决定要不要走 Arrow。
+    """
     from pbatis import core
 
     if not core.arrow_available():
         return False
     try:
-        dsn = _dsn_of(db.engines[None])
-    except Exception:  # pragma: no cover - 没有默认 bind_key 的极端配置
+        dsn = _dsn_of(db.engines[bind_key])
+    except Exception:  # bind_key 没配、内存库：都不能出 Arrow
         return False
-    return t.cast("bool", core._poolable(dsn))
+    return bool(core._poolable(dsn))
 
 
 def query_arrow(
