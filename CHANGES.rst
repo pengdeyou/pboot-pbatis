@@ -1,6 +1,32 @@
 变更记录
 ==========
 
+Version 1.5.0
+-------------
+
+- **``db.prepare(stmt)``：语句只构造、编译一次**。返回的句柄每次只排
+  ``bindparam`` 的值：``Q_ONE = db.prepare(select(Todo).where(Todo.id == bindparam("pk")))``，
+  请求里 ``Q_ONE.json({"pk": 5})`` / ``Q_ONE.count(...)``。语句构造约 180µs、编译缓存
+  命中约 10µs，prepare 之后这两段都没了；实测单条查询 61µs → 41µs（sqlite，池化）。
+  只用于查询，写语句会明确报错。
+- **``db.insert(stmt, params)``：插入一行并返回自增主键**。SQLite / MySQL 由驱动
+  直接给；PostgreSQL 自动补 ``RETURNING 主键`` 读回来（表得是单列主键），字符串 SQL
+  在 PG 上明确报错而不是瞎猜。事务里对应 ``tx.insert(...)``。
+- **``db.query_count(stmt, count_only=True)``**：把查询包进
+  ``select count(*) from (...)``，由数据库数，只回一行一列。分页要 total 时用这个，
+  别再 ``len(rows)``。
+- **``onupdate`` 在写路径生效**：``Column(onupdate=...)`` 会被补进 UPDATE 的 SET 里
+  （SQL 表达式交给编译器渲染，Python 可调用按 0 参求值），显式写在 ``values(...)``
+  里的列不覆盖。以前这一列在快通道上永远不动。
+- **编译缓存改成 LRU**：满 1024 条只淘汰最旧的一条，不再整表 ``clear()``（原来会在
+  那一刻出 600µs 量级的尖刺）。
+- **``execute_many`` 的默认值计划只算一次**：以前每行都重建列字典，1000 行
+  ``1.97ms → 1.08ms``（约 1µs/行）。
+- **粘合层缓存**：dsn / 方言 / 池配置按 engine 记住（``WeakKeyDictionary``），
+  ``pboot`` 的 import 提到模块级。``select 1`` 走池化通道 19.0µs → 14.7µs。
+- ``fast`` 下限提到 ``pbatis-core>=0.10.0``（新增 ``execute_id``，PostgreSQL 每连接
+  语句缓存，SQLite ``prepare_cached``）。
+
 Version 1.4.0
 -------------
 

@@ -42,10 +42,20 @@ SQL 加位置参数，``execute_many`` 还可以配一个不带值的模板语�
 
 from __future__ import annotations
 
+import json
 import threading
 import typing as t
+import weakref
+
+try:  # 有应用上下文时用它读配置；只装 pboot.pbatis 的极端情况下面会兜住
+    from pboot import current_app
+    from pboot import has_app_context
+except ImportError:  # pragma: no cover
+    current_app = None
+    has_app_context = None
 
 from .extension import Pbatis
+from .sqlcompile import compile_prepared
 from .sqlcompile import compile_statement
 from .sqlcompile import compile_write_many
 from .sqlcompile import is_write
@@ -57,9 +67,12 @@ __all__ = [
     "query_json",
     "query_arrow",
     "query_count",
+    "prepare",
+    "Prepared",
     "execute",
     "execute_many",
     "transaction",
+    "insert",
     "json_response",
     "arrow_response",
     "close_pools",
@@ -73,6 +86,20 @@ def native_available() -> bool:
     except ImportError:
         return False
     return True
+
+
+#: engine → (dsn, 方言名)。同一只 engine 的 url 不会变，取一次就够；用弱引用，
+#: 应用被回收时跟着走。以前每次查询都重新拼一遍 URL，2.3µs，看着不多但白花。
+_ENGINES: weakref.WeakKeyDictionary[t.Any, tuple[str, str]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _engine_info(engine: t.Any) -> tuple[str, str]:
+    info = _ENGINES.get(engine)
+    if info is None:
+        info = _ENGINES[engine] = (_dsn_of(engine), str(engine.url.get_backend_name()))
+    return info
 
 
 def _dsn_of(engine: t.Any) -> str:
@@ -123,12 +150,7 @@ _POOLS_LOCK = threading.Lock()
 
 def _pool_settings() -> tuple[bool, int]:
     """从应用配置读池开关与大小，没有应用上下文就按默认（开、8 条）。"""
-    try:
-        from pboot import current_app
-        from pboot import has_app_context
-    except ImportError:  # pragma: no cover - 只装了 pboot.pbatis 的极端情况
-        return True, 8
-    if not has_app_context():
+    if has_app_context is None or not has_app_context():
         return True, 8
     config = current_app.config
     return (
@@ -173,7 +195,21 @@ def query_json(
     ``pool=False`` 或配置 ``PBATIS_FAST_POOL = False`` 时，一次查询一条连接。
     """
     sql, params = _split(db, sql, params, bind_key)
-    dsn = _dsn_of(db.engines[bind_key])
+    return _run(db, sql, params, bind_key, readonly=readonly, fmt=fmt, pool=pool)
+
+
+def _run(
+    db: Pbatis,
+    sql: str,
+    params: t.Any,
+    bind_key: str | None,
+    *,
+    readonly: bool,
+    fmt: str = "json",
+    pool: bool | None = None,
+) -> bytes:
+    """已经编好的 SQL 直接跑：池化就进池，否则一次一连接。"""
+    dsn = _engine_info(db.engines[bind_key])[0]
     pooled, size = _pool_settings()
     if pool is not None:
         pooled = pool
@@ -186,6 +222,100 @@ def query_json(
     )
 
 
+class Prepared:
+    """一条预先编好的查询：语句构造与编译只做一次，之后每次只排值。
+
+    单请求里 ORM 语句本身的构造要 180µs 左右，编译缓存命中只要 10µs——真正贵的是
+    构造。把语句在启动时 prepare 一次、请求里只传 ``bindparam`` 的值，这两段都省了。
+
+    .. code-block:: python
+
+        Q_TODO = db.prepare(
+            select(Todo.id, Todo.title).where(Todo.id == bindparam("pk"))
+        )
+
+        @app.get("/todo/<int:pk>")
+        def one(pk: int):
+            return Q_TODO.json({"pk": pk})
+
+    只用于查询；写语句请直接 ``db.execute`` / ``db.execute_many``。
+    """
+
+    __slots__ = ("_db", "_stmt", "_bind_key", "_sql", "_names", "_baked", "_dynamic")
+
+    def __init__(
+        self, db: Pbatis, stmt: Statement, bind_key: str | None = None
+    ) -> None:
+        self._db = db
+        self._stmt = stmt
+        self._bind_key = bind_key
+        self._sql, self._names, self._baked, self._dynamic = compile_prepared(
+            _dialect_of(db, bind_key), stmt
+        )
+
+    @property
+    def sql(self) -> str:
+        """编好的 SQL（占位符已经按方言排好）。"""
+        return self._sql
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """占位符名，按 SQL 里的顺序。"""
+        return self._names
+
+    def values(self, params: t.Mapping[str, t.Any] | None = None) -> list[t.Any]:
+        """按占位符顺序排好的参数：``bindparam`` 的现取，其余用编好的常量。"""
+        dynamic = self._dynamic
+        if params is None:
+            if dynamic:
+                raise TypeError(
+                    f"这条语句还要 {sorted(dynamic)} 这几个参数，params 里没有"
+                )
+            return [self._baked[name] for name in self._names]
+        missing = [name for name in dynamic if name not in params]
+        if missing:
+            raise TypeError(f"这条语句还差 {missing} 这几个参数，params 里没有")
+        baked = self._baked
+        return [
+            params[name] if name in dynamic else baked[name] for name in self._names
+        ]
+
+    def json(
+        self,
+        params: t.Mapping[str, t.Any] | None = None,
+        *,
+        fmt: str = "json",
+        pool: bool | None = None,
+    ) -> bytes:
+        """跑一次，拿 JSON（或 ``fmt="ndjson"``）bytes。"""
+        return _run(
+            self._db,
+            self._sql,
+            self.values(params),
+            self._bind_key,
+            readonly=True,
+            fmt=fmt,
+            pool=pool,
+        )
+
+    def count(self, params: t.Mapping[str, t.Any] | None = None) -> int:
+        """只数行数，不把结果传回来。"""
+        return query_count(
+            self._db,
+            self._sql,
+            self.values(params),
+            bind_key=self._bind_key,
+        )
+
+    def __repr__(self) -> str:
+        return f"<Prepared {self._sql!r} names={self._names}>"
+
+
+def prepare(db: Pbatis, stmt: Statement, *, bind_key: str | None = None) -> Prepared:
+    """把一条查询编成可复用的 :class:`Prepared`。"""
+    return Prepared(db, stmt, bind_key)
+
+
 def query_count(
     db: Pbatis,
     sql: str | Statement,
@@ -193,10 +323,23 @@ def query_count(
     *,
     bind_key: str | None = None,
     readonly: bool = True,
+    count_only: bool = False,
 ) -> int:
-    """只要行数，不把结果带回 Python。走同一条池。"""
+    """只要行数，不把结果带回 Python。走同一条池。
+
+    ``count_only=True`` 时把整条查询包进 ``select count(*) from (...)``，由数据库
+    数，不把行传回来——分页要 total 时用这个，别再自己 ``len(rows)``。
+    """
     sql, params = _split(db, sql, params, bind_key)
-    dsn = _dsn_of(db.engines[bind_key])
+    if count_only:
+        # 让数据库数，只回一行一列；名字定死，省得去猜方言怎么标 count
+        body = sql.strip().rstrip(";")
+        sql = f"select count(*) as n from ({body}) as pbatis_count"
+        counted = json.loads(
+            query_json(db, sql, params, bind_key=bind_key, readonly=readonly)
+        )
+        return int(counted[0]["n"]) if counted else 0
+    dsn = _engine_info(db.engines[bind_key])[0]
     pooled, size = _pool_settings()
     if pooled:
         pool_ = _pool_for(dsn, readonly, size)
@@ -205,7 +348,7 @@ def query_count(
 
 
 def _write_pool(db: Pbatis, bind_key: str | None) -> t.Any:
-    dsn = _dsn_of(db.engines[bind_key])
+    dsn = _engine_info(db.engines[bind_key])[0]
     _pooled, size = _pool_settings()
     return _pool_for(dsn, False, size)
 
@@ -230,6 +373,66 @@ def execute(
     """
     sql, params = _split_write(db, sql, params, bind_key)
     return t.cast("int", _write_pool(db, bind_key).execute(sql, params))
+
+
+def _primary_key_of(stmt: Statement) -> t.Any:
+    """语句背后的表只有一列主键时把它交出来，多列/没有都算没有。"""
+    table = getattr(stmt, "table", None)
+    pk = getattr(table, "primary_key", None)
+    columns = list(getattr(pk, "columns", ()) or ())
+    if len(columns) == 1:
+        return columns[0]
+    return None
+
+
+def insert(
+    db: Pbatis,
+    sql: str | Statement,
+    params: t.Any = None,
+    *,
+    bind_key: str | None = None,
+) -> int | None:
+    """插入一行，返回自增主键；拿不到就是 None。
+
+    SQLite / MySQL 由驱动直接给；PostgreSQL 没有这个机制，所以给语句时会自动补
+    ``RETURNING 主键`` 再把值读回来（表得单列主键）。字符串 SQL 在 PG 上不给 id：
+    没法猜是哪一列，自己写 ``RETURNING id`` 配 :meth:`query_json` 更可靠。
+
+    .. code-block:: python
+
+        new_id = db.insert(insert(Todo), {"title": "写文档"})
+        new_id = db.insert(insert(Todo).values(title="写文档"))
+    """
+    backend = _engine_info(db.engines[bind_key])[1]
+
+    if isinstance(sql, str):
+        if backend == "postgresql":
+            raise RuntimeError(
+                "postgres 没有 last_insert_id；要 id 请自己写 "
+                "'insert ... returning id' 再用 db.query_json 取值"
+            )
+        rows, last_id = _write_pool(db, bind_key).execute_id(sql, params)
+        return t.cast("int | None", last_id)
+
+    if not is_write(sql):
+        raise TypeError("db.insert 只执行 insert 语句；查询请用 db.query_json")
+
+    if backend == "postgresql":
+        pk = _primary_key_of(sql)
+        if pk is None:
+            raise RuntimeError(
+                "postgres 要自增 id 得知道主键列；这张表不是单列主键，"
+                "请自己写 'insert ... returning id' 再用 db.query_json 取值"
+            )
+        stmt = t.cast("t.Any", sql).returning(pk)
+        sql, params = _split(db, stmt, params, bind_key)
+        body = _write_pool(db, bind_key).query_json(sql, params)
+        rows = json.loads(body)
+        return t.cast("int | None", rows[0][pk.key] if rows else None)
+
+    sql, params = _split_write(db, sql, params, bind_key)
+    _, last_id = _write_pool(db, bind_key).execute_id(sql, params)
+    return t.cast("int | None", last_id)
 
 
 def execute_many(
@@ -295,6 +498,29 @@ class _Tx:
     def execute(self, sql: str | Statement, params: t.Any = None) -> int:
         sql, params = _split_write(self._db, sql, params, self._bind_key)
         return t.cast("int", self._tx.execute(sql, params))
+
+    def insert(self, sql: str | Statement, params: t.Any = None) -> int | None:
+        """事务里插入一行，返回自增主键（口径同 :func:`insert`）。"""
+        backend = _engine_info(self._db.engines[self._bind_key])[1]
+        if isinstance(sql, str):
+            if backend == "postgresql":
+                raise RuntimeError(
+                    "postgres 没有 last_insert_id；要 id 请自己写 "
+                    "'insert ... returning id' 再用 tx.query_json 取值"
+                )
+            _, last_id = self._tx.execute_id(sql, params)
+            return t.cast("int | None", last_id)
+        if backend == "postgresql":
+            pk = _primary_key_of(sql)
+            if pk is None:
+                raise RuntimeError("postgres 要自增 id 得知道单列主键，这张表不满足")
+            stmt = t.cast("t.Any", sql).returning(pk)
+            sql, params = _split(self._db, stmt, params, self._bind_key)
+            rows = json.loads(self._tx.query_json(sql, params))
+            return t.cast("int | None", rows[0][pk.key] if rows else None)
+        sql, params = _split_write(self._db, sql, params, self._bind_key)
+        _, last_id = self._tx.execute_id(sql, params)
+        return t.cast("int | None", last_id)
 
     def execute_many(self, sql: str | Statement, many: t.Iterable[t.Any]) -> int:
         if isinstance(sql, str):
@@ -381,7 +607,7 @@ def arrow_available(db: Pbatis, *, bind_key: str | None = None) -> bool:
     if not core.arrow_available():
         return False
     try:
-        dsn = _dsn_of(db.engines[bind_key])
+        dsn = _engine_info(db.engines[bind_key])[0]
     except Exception:  # bind_key 没配、内存库：都不能出 Arrow
         return False
     # 方言能力位：sqlite / postgres / mysql / clickhouse 都是 True
@@ -466,7 +692,7 @@ def _pick_fmt(mode: str, dialect: str, available: bool, fmt: str | None) -> str:
 
 def _dialect_of(db: Pbatis, bind_key: str | None) -> str:
     try:
-        return str(db.engines[bind_key].url.get_backend_name())
+        return _engine_info(db.engines[bind_key])[1]
     except Exception:  # bind_key 没配：当作没有方言
         return ""
 
@@ -534,7 +760,7 @@ def query_arrow(
     sql, params = _split(db, sql, params, bind_key)
     from pbatis import core
 
-    dsn = _dsn_of(db.engines[bind_key])
+    dsn = _engine_info(db.engines[bind_key])[0]
     pooled, size = _pool_settings()
     if pool is not None:
         pooled = pool

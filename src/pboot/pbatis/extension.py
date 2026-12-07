@@ -1089,6 +1089,26 @@ class Pbatis:
             pool=pool,
         )
 
+    def insert(
+        self,
+        sql: str | Statement,
+        params: t.Any = None,
+        *,
+        bind_key: str | None = None,
+    ) -> int | None:
+        """插入一行并返回自增主键；方言给不了就是 ``None``。
+
+        SQLite / MySQL 由驱动直接给；PostgreSQL 会自动补 ``RETURNING 主键`` 读回来
+        （表得是单列主键），字符串 SQL 在 PG 上不给 id。
+
+        .. code-block:: python
+
+            new_id = db.insert(insert(Todo), {"title": "写文档"})
+        """
+        from .fast import insert as _insert
+
+        return _insert(self, sql, params, bind_key=bind_key)
+
     def execute(
         self,
         sql: str | Statement,
@@ -1168,11 +1188,41 @@ class Pbatis:
         *,
         bind_key: str | None = None,
         readonly: bool = True,
+        count_only: bool = False,
     ) -> int:
-        """同 :meth:`query_json`，但只返回行数。"""
+        """同 :meth:`query_json`，但只返回行数。
+
+        ``count_only=True`` 时把查询包进 ``select count(*) from (...)``，由数据库数，
+        不把行传回来——分页要 total 时用这个。
+        """
         from .fast import query_count as _query_count
 
-        return _query_count(self, sql, params, bind_key=bind_key, readonly=readonly)
+        return _query_count(
+            self,
+            sql,
+            params,
+            bind_key=bind_key,
+            readonly=readonly,
+            count_only=count_only,
+        )
+
+    def prepare(self, stmt: Statement, *, bind_key: str | None = None) -> t.Any:
+        """把一条查询编成可复用的句柄，见 :class:`pboot.pbatis.fast.Prepared`。
+
+        单请求里语句构造要 180µs 左右，编译缓存命中还要 10µs；prepare 一次之后
+        每次只排 ``bindparam`` 的值。
+
+        .. code-block:: python
+
+            Q_ONE = db.prepare(select(Todo).where(Todo.id == bindparam("pk")))
+
+            @app.get("/todo/<int:pk>")
+            def one(pk: int):
+                return Q_ONE.json({"pk": pk})
+        """
+        from .fast import prepare as _prepare
+
+        return _prepare(self, stmt, bind_key=bind_key)
 
     def json_response(
         self,

@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 import threading
 import typing as t
+from collections import OrderedDict
 from collections.abc import Mapping
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "Statement",
     "cache_size",
     "clear_cache",
+    "compile_prepared",
     "compile_statement",
     "compile_write_many",
     "is_write",
@@ -47,7 +49,8 @@ SUPPORTED_BACKENDS = frozenset({"sqlite", "postgresql", "mysql"})
 
 _SUFFIX = re.compile(r"^(.*)_(\d+)$")
 
-#: 缓存上限。超了整表清空，比 LRU 便宜，也避免有人拿动态拼接的语句把内存吃掉。
+#: 缓存上限。超了一条一条挤掉最久没用的（LRU）：整表清空虽然更便宜，但会在语句种类
+#: 一多的时候把命中率打到零，表现为偶发的 600µs 尖刺。
 _LIMIT = 1024
 
 
@@ -62,7 +65,7 @@ class _Shape(t.NamedTuple):
     names: tuple[str, ...]
 
 
-_CACHE: dict[t.Any, _Shape] = {}
+_CACHE: OrderedDict[t.Any, _Shape] = OrderedDict()
 #: 模板语句（没有自带值、靠每行的 dict 填）的编译结果：SQL + 占位符名字
 _TEMPLATES: dict[t.Any, tuple[str, tuple[str, ...]]] = {}
 _DIALECTS: dict[str, t.Any] = {}
@@ -248,18 +251,26 @@ def _values(cache_key: t.Any, shape: _Shape) -> list[t.Any] | None:
 
 def _store(key: t.Any, shape: _Shape) -> None:
     with _LOCK:
-        if len(_CACHE) >= _LIMIT:
-            _CACHE.clear()
-            _TEMPLATES.clear()
+        while len(_CACHE) >= _LIMIT:
+            _CACHE.popitem(last=False)
         _CACHE[key] = shape
 
 
 def _store_template(key: t.Any, value: tuple[str, tuple[str, ...]]) -> None:
     with _LOCK:
-        if len(_TEMPLATES) >= _LIMIT:
-            _CACHE.clear()
-            _TEMPLATES.clear()
+        while len(_TEMPLATES) >= _LIMIT:
+            # 形状缓存比模板缓存大一个量级也无所谓，这里只是别让它无限长
+            _TEMPLATES.pop(next(iter(_TEMPLATES)))
         _TEMPLATES[key] = value
+
+
+def _hit(key: t.Any) -> _Shape | None:
+    """取缓存并把这条挪到队尾（LRU 的「最近用过」）。"""
+    with _LOCK:
+        shape = _CACHE.get(key)
+        if shape is not None:
+            _CACHE.move_to_end(key)
+        return shape
 
 
 def _provided(stmt: Statement) -> set[str]:
@@ -269,6 +280,42 @@ def _provided(stmt: Statement) -> set[str]:
         # 声明式模型上键可能是 Column 对象，``str(Column)`` 会带表名前缀
         return {getattr(key, "key", None) or str(key) for key in values}
     return set()
+
+
+def _apply_onupdate(stmt: Statement) -> Statement:
+    """把 ``Column(onupdate=...)`` 补进 UPDATE 的取值里。
+
+    SQLAlchemy 的 onupdate 是 ORM/Core 执行期做的事，编译桥自己拼 SQL 就得自己补，
+    否则 ``updated_at`` 这类列在快通道上永远不动。已经在 ``values(...)`` 里显式写了的
+    列不覆盖——显式值优先。
+    """
+    if type(stmt).__name__ != "Update":
+        return stmt
+    table = getattr(stmt, "table", None)
+    if table is None:
+        return stmt
+    values = getattr(stmt, "_values", None) or {}
+    # values(...) 的键既可能是列名字符串，也可能是列对象，统一摊成名字再比
+    provided = {getattr(key, "key", key) for key in values}
+    provided |= {getattr(key, "name", key) for key in values}
+    extra: dict[t.Any, t.Any] = {}
+    for column in table.columns:
+        onupdate = column.onupdate
+        if onupdate is None:
+            continue
+        if column.key in provided or column.name in provided:
+            continue
+        value = onupdate.arg if hasattr(onupdate, "arg") else onupdate
+        # SQL 表达式（func.now() 这类）直接交给编译器渲染；只有真 Python 可调用才求值
+        if callable(value) and not hasattr(value, "_compiler_dispatch"):
+            # SQLAlchemy 把无参 callable 包成接 ctx 的 lambda，跟 default= 一样传 None
+            value = value(None)
+        extra[column] = value
+    if not extra:
+        return stmt
+    # Protocol 上不声明 values()/returning()（只有 DML 才有），这里明确按任意可调用处理
+    stmt_values = t.cast("t.Any", stmt).values
+    return t.cast("Statement", stmt_values(extra))
 
 
 def _columns_of(stmt: Statement) -> dict[str, t.Any]:
@@ -298,6 +345,47 @@ def _default_value(column: t.Any) -> t.Any:
         ) from exc
 
 
+def _default_plan(
+    stmt: Statement, names: t.Sequence[str], provided: set[str]
+) -> tuple[list[tuple[int, t.Any]], list[tuple[int, t.Any]]]:
+    """哪些位置要补默认值：``(标量位置, 可调用位置)``。
+
+    一次算好、每行复用——批量写里以前是每行重建一遍列表，1000 行要 2ms。
+    """
+    table = getattr(stmt, "table", None)
+    if table is None or not getattr(stmt, "is_insert", False):
+        return [], []
+    columns = _columns_of(stmt)
+    scalars: list[tuple[int, t.Any]] = []
+    calls: list[tuple[int, t.Any]] = []
+    for index, name in enumerate(names):
+        if name in provided:
+            continue
+        column = columns.get(name)
+        if column is None or column.default is None:
+            continue
+        if column.default.is_callable:
+            calls.append((index, column))
+        else:
+            scalars.append((index, column.default.arg))
+    return scalars, calls
+
+
+def _fill_plan(
+    values: list[t.Any],
+    plan: tuple[list[tuple[int, t.Any]], list[tuple[int, t.Any]]],
+) -> list[t.Any]:
+    """按计划补值：只补还是 ``None`` 的位置（显式传 ``None`` 的列保持原样）。"""
+    scalars, calls = plan
+    for index, value in scalars:
+        if values[index] is None:
+            values[index] = value
+    for index, column in calls:
+        if values[index] is None:
+            values[index] = _default_value(column)
+    return values
+
+
 def _fill_defaults(
     stmt: Statement,
     names: t.Sequence[str],
@@ -309,18 +397,7 @@ def _fill_defaults(
     编译时这类列会被渲染成 ``?, NULL``：不补的话等于显式插了一堆 NULL。补的是
     「用户没写」的那些——显式传 ``None`` 的列尊重原样。
     """
-    table = getattr(stmt, "table", None)
-    if table is None or not getattr(stmt, "is_insert", False):
-        return values
-    columns = _columns_of(stmt)
-    for index, name in enumerate(names):
-        if values[index] is not None or name in provided:
-            continue
-        column = columns.get(name)
-        if column is None or column.default is None:
-            continue
-        values[index] = _default_value(column)
-    return values
+    return _fill_plan(values, _default_plan(stmt, names, provided))
 
 
 def _template(
@@ -362,6 +439,7 @@ def compile_statement(
     ``params`` 一般不用给：值写在表达式里。给的是一份 dict 时按「模板 + 命名参数」
     处理，适合 ``insert(T)`` 这种没有自带值的语句。
     """
+    stmt = _apply_onupdate(stmt)
     if not hasattr(stmt, "compile"):
         raise TypeError(
             "只接受 SQL 字符串或 pbatis 语句对象（select(...) 等），"
@@ -396,7 +474,7 @@ def compile_statement(
     if cache_key is not None:
         key = _key(backend, cache_key)
         if key is not None:
-            shape = _CACHE.get(key)
+            shape = _hit(key)
             if shape is None:
                 shape = _build(stmt, backend, cache_key)
                 if shape is not None:
@@ -413,6 +491,47 @@ def compile_statement(
     bound = compiled.construct_params()
     fresh = [bound[name] for name in slots]
     return str(compiled), _fill_defaults(stmt, slots, fresh, _provided(stmt))
+
+
+def compile_prepared(
+    backend: str, stmt: Statement
+) -> tuple[str, tuple[str, ...], dict[str, t.Any], frozenset[str]]:
+    """把一条**查询**编成可复用的模板：``(SQL, 占位符名, 已定值, 动态参数名)``。
+
+    和 :func:`compile_statement` 的区别是「值从哪来」：这里把编译期就能定的值
+    （字面量、``literal_column``）固定下来，只留 ``bindparam(...)`` 那几个每次传。
+    这样调用方可以拿着同一份 SQL 反复跑，既不用重新构造语句，也不用重新编译。
+    """
+    if not hasattr(stmt, "compile"):
+        raise TypeError(
+            f"prepare 只接受语句对象（select(...)），收到的是 {type(stmt).__name__}"
+        )
+    if is_write(stmt):
+        raise TypeError(
+            "prepare 只用于查询；写语句请用 db.execute / "
+            "db.execute_many（编译同样有缓存）"
+        )
+
+    compiled = _compile(stmt, backend)
+    names = tuple(compiled.positiontup or ())
+    # 没有值、等调用方每次给的，就是动态参数。别去看 stmt._bindparams：这个分叉里
+    # 语句对象不挂它，编译产物的 bind_names 才是权威。
+    dynamic = frozenset(
+        name
+        for bind, name in getattr(compiled, "bind_names", {}).items()
+        if getattr(bind, "required", False)
+    )
+    # bindparam 的那几个先塞个哨兵，好让编译器把其余的值算出来
+    sentinel = object()
+    try:
+        params = compiled.construct_params({name: sentinel for name in dynamic})
+    except Exception as exc:
+        raise TypeError(
+            "这条语句有占位符既没有值、也不是 bindparam(...)；"
+            "要每次传的字段请写成 bindparam(名字)"
+        ) from exc
+    baked = {name: params[name] for name in names if name not in dynamic}
+    return str(compiled), names, baked, dynamic
 
 
 def compile_write_many(
@@ -441,6 +560,7 @@ def compile_write_many(
     keys = set(batch[0])
     sql, names = _template(backend, stmt, keys)
     columns = _columns_of(stmt)
+    plan = _default_plan(stmt, names, _provided(stmt))
     out: list[list[t.Any]] = []
     for row in batch:
         missing = [
@@ -452,7 +572,7 @@ def compile_write_many(
         if missing:
             raise TypeError(f"这一行少了 {missing} 这几个参数：{row!r}")
         values = [row[name] if name in row else None for name in names]
-        out.append(_fill_defaults(stmt, names, values, keys))
+        out.append(_fill_plan(values, plan))
     return sql, out
 
 

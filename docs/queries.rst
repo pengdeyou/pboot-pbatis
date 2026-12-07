@@ -196,16 +196,53 @@ Python 侧做，Rust 一行不用改：
 的按模板取值——少参数会报出缺的是哪几个，空列表直接 ``ValueError``，非 dict 报
 「要是 dict」，把 ``select(...)`` 传进来会明确拒绝。
 
-两个和 session 不一样的地方，得记住：
+和 session 对齐的两件事，快通道自己做：
 
 -  ``default=`` 的列会在这里补上（标量直接取，``lambda: 42`` 这类按 0 参试一次；
   ``lambda ctx: ctx.get_current_parameters()`` 这种需要上下文的不补，报错让你改用
   ``server_default``）。显式传 ``None`` 的列保持 ``NULL``，不拿默认值覆盖。
--  ``onupdate`` 不会自动生效——写路径不经过 session，谁更新由 SQL 自己说。要审计
-  时间就在 ``values(...)`` 里显式写，或者交给数据库的 ``ON UPDATE``。
+-  ``onupdate`` 会补进 UPDATE 的 SET 里：``func.now()`` 这类 SQL 表达式交给编译器
+  渲染，Python 可调用按 0 参求值；已经在 ``values(...)`` 里显式写了的列不覆盖。
+
+插入要拿回自增主键，用 ``db.insert``：
+
+.. code-block:: python
+
+    new_id = db.insert(insert(Todo), {"title": "写文档"})        # 6
+    new_id = db.insert(insert(Todo).values(title="再来一条"))     # 7
+
+    with db.transaction() as tx:
+        new_id = tx.insert(insert(Todo), {"title": "事务里"})
+
+SQLite / MySQL 由驱动直接给；PostgreSQL 没有 ``last_insert_id``，给语句时会自动补
+``RETURNING 主键`` 读回来（表得是单列主键），字符串 SQL 在 PG 上会明确报错而不是
+猜一个 id。
 
 写语句的编译缓存同样按语句结构命中：``values(title="a")`` 与 ``values(title="two")``
-共用一条形状，各取各的值，命中后约 10µs。
+共用一条形状，各取各的值，命中后约 10µs。缓存满了按 LRU 淘汰最旧的一条，不会整表
+清空。
+
+分页要 total 时别把行取回来数：
+
+.. code-block:: python
+
+    total = db.query_count(select(Todo.id).where(Todo.done == 0), count_only=True)
+
+``count_only=True`` 会把查询包进 ``select count(*) from (...)``，只回一行一列。
+
+一条查询在一个请求里要跑很多次时（详情页、循环取值），把语句 prepare 一次：
+
+.. code-block:: python
+
+    Q_ONE = db.prepare(select(Todo).where(Todo.id == bindparam("pk")))
+
+    @app.get("/todo/<int:pk>")
+    def one(pk: int):
+        return Q_ONE.json({"pk": pk})
+
+语句构造约 180µs、编译缓存命中约 10µs——prepare 之后这两段都不再花。实测单条查询
+61µs → 41µs（SQLite，池化，1000 次中位数）。只用于查询；写语句请用
+``db.execute`` / ``db.insert``。
 
 参数类型照常传：``datetime`` / ``date`` / ``time`` / ``Decimal`` / ``UUID`` 都可以
 直接放进表达式，绑定层会转成文本、由方言按列类型解析；PostgreSQL 的 ``numeric``
