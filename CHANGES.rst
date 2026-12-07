@@ -1,6 +1,16 @@
 变更记录
 ==========
 
+Version 1.1.4
+-------------
+
+- 新增 ``fast.query_arrow()`` / ``fast.arrow_response()`` / ``fast.arrow_available()``：
+  查询直出 Arrow IPC stream，``return db.arrow_response("select ...")`` 就能给前端
+  ``tableFromIPC(await res.arrayBuffer())`` 解码。走同一只连接池，需要
+  ``pbatis>=1.3.0`` + ``pbatis-core>=0.9.0``（且方言接了 Arrow，目前 sqlite）。
+- 依赖下限提到 ``pboot-web>=7.0.5``、``pbatis>=1.3.0``：前者有
+  ``arrow_bytes_response``，后者有 ``core.query_arrow``。
+
 Version 1.1.3
 -------------
 

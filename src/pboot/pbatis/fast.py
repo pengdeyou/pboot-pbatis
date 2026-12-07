@@ -37,12 +37,15 @@ from .extension import Pbatis
 
 __all__ = [
     "native_available",
+    "arrow_available",
     "query_json",
+    "query_arrow",
     "query_count",
     "execute",
     "execute_many",
     "transaction",
     "json_response",
+    "arrow_response",
     "close_pools",
 ]
 
@@ -284,4 +287,71 @@ def json_response(
 
     return json_bytes_response(
         query_json(db, sql, params, bind_key=bind_key), status_code=status_code
+    )
+
+
+def arrow_available(db: Pbatis) -> bool:
+    """这只库能不能出 Arrow（取决于 pbatis-core 版本与方言）。"""
+    from pbatis import core
+
+    if not core.arrow_available():
+        return False
+    try:
+        dsn = _dsn_of(db.engines[None])
+    except Exception:  # pragma: no cover - 没有默认 bind_key 的极端配置
+        return False
+    return t.cast("bool", core._poolable(dsn))
+
+
+def query_arrow(
+    db: Pbatis,
+    sql: str,
+    params: t.Any = None,
+    *,
+    bind_key: str | None = None,
+    readonly: bool = True,
+    pool: bool | None = None,
+) -> bytes:
+    """查询并返回 Arrow IPC stream bytes（列式，前端用 Arrow JS 解）。
+
+    默认复用与 :func:`query_json` 同一只连接池；``pool=False`` 时一次一条连接。
+    """
+    from pbatis import core
+
+    dsn = _dsn_of(db.engines[bind_key])
+    pooled, size = _pool_settings()
+    if pool is not None:
+        pooled = pool
+    if pooled and core._poolable(dsn):
+        native_pool = _pool_for(dsn, readonly, size)
+        arrow = getattr(native_pool, "query_arrow", None)
+        # 老扩展（<0.9）的池没有 query_arrow，退回单连接那条
+        if arrow is not None:
+            return t.cast("bytes", arrow(sql, params))
+    return t.cast(
+        "bytes", core.query_arrow(dsn, sql, params, readonly=readonly)
+    )
+
+
+def arrow_response(
+    db: Pbatis,
+    sql: str,
+    params: t.Any = None,
+    *,
+    bind_key: str | None = None,
+    status_code: int = 200,
+) -> t.Any:
+    """查询并直接返回 Arrow 响应，前端 ``tableFromIPC(arrayBuffer)`` 解码。
+
+    .. code-block:: python
+
+        @app.get("/rows/arrow")
+        def rows_arrow():
+            return db.arrow_response("select id, name from todo order by id")
+    """
+    from pboot.web import arrow_bytes_response
+
+    return arrow_bytes_response(
+        query_arrow(db, sql, params, bind_key=bind_key),
+        status_code=status_code,
     )
