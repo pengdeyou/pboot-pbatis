@@ -26,7 +26,8 @@ import pytest
 from pboot import Pboot
 from pboot.pbatis import Pbatis
 from pboot.pbatis.fast import native_available
-from pboot.pbatis.sqlcompile import clear_cache, compile_statement
+from pboot.pbatis.sqlcompile import clear_cache
+from pboot.pbatis.sqlcompile import compile_statement
 
 DSNS = {
     "postgresql": os.environ.get("PBATIS_LIVE_PG", ""),
@@ -85,12 +86,24 @@ def env(backend: str, tmp_path: Path) -> t.Any:
         db.session.execute(
             Item.__table__.insert(),
             [
-                {"name": "a", "dept_id": 1, "amt": decimal.Decimal("10.50"),
-                 "hired": datetime.datetime(2026, 3, 1, 8, 0)},
-                {"name": "b", "dept_id": 1, "amt": decimal.Decimal("20.00"),
-                 "hired": datetime.datetime(2026, 4, 1, 9, 0)},
-                {"name": "c", "dept_id": 2, "amt": decimal.Decimal("30.25"),
-                 "hired": datetime.datetime(2026, 5, 1, 10, 0)},
+                {
+                    "name": "a",
+                    "dept_id": 1,
+                    "amt": decimal.Decimal("10.50"),
+                    "hired": datetime.datetime(2026, 3, 1, 8, 0),
+                },
+                {
+                    "name": "b",
+                    "dept_id": 1,
+                    "amt": decimal.Decimal("20.00"),
+                    "hired": datetime.datetime(2026, 4, 1, 9, 0),
+                },
+                {
+                    "name": "c",
+                    "dept_id": 2,
+                    "amt": decimal.Decimal("30.25"),
+                    "hired": datetime.datetime(2026, 5, 1, 10, 0),
+                },
             ],
         )
         db.session.commit()
@@ -109,7 +122,9 @@ def rows(db: Pbatis, stmt: t.Any, params: t.Any = None) -> list[dict[str, t.Any]
 def test_placeholders_follow_dialect(env: t.Any, backend: str) -> None:
     app, db, (_, Item) = env
     with app.app_context():
-        sql, params = compile_statement(backend, sa.select(Item.name).where(Item.amt > 15), None)
+        sql, params = compile_statement(
+            backend, sa.select(Item.name).where(Item.amt > 15), None
+        )
     assert params == [15]
     # PG 用 $n；MySQL / SQLite 都交 qmark，驱动自己转成 %s
     assert ("$1" in sql) if backend == "postgresql" else ("?" in sql)
@@ -119,7 +134,13 @@ def test_select_matrix(env: t.Any, backend: str) -> None:
     app, db, (Dept, Item) = env
     with app.app_context():
         # 比较 + 排序 + 分页
-        got = rows(db, sa.select(Item.name).where(Item.amt >= 20).order_by(Item.amt.desc()).limit(1))
+        got = rows(
+            db,
+            sa.select(Item.name)
+            .where(Item.amt >= 20)
+            .order_by(Item.amt.desc())
+            .limit(1),
+        )
         assert got == [{"name": "c"}]
         # 连接
         got = rows(
@@ -136,19 +157,28 @@ def test_select_matrix(env: t.Any, backend: str) -> None:
         # 聚合 + having
         got = rows(
             db,
-            sa.select(Item.dept_id, sa.func.count().label("n"), sa.func.sum(Item.amt).label("s"))
+            sa.select(
+                Item.dept_id,
+                sa.func.count().label("n"),
+                sa.func.sum(Item.amt).label("s"),
+            )
             .group_by(Item.dept_id)
             .having(sa.func.count() > 1),
         )
-        assert got == [{"dept_id": 1, "n": 2, "s": decimal.Decimal("30.50")}] or got == [
-            {"dept_id": 1, "n": 2, "s": 30.5}
-        ]
+        assert got == [
+            {"dept_id": 1, "n": 2, "s": decimal.Decimal("30.50")}
+        ] or got == [{"dept_id": 1, "n": 2, "s": 30.5}]
         # 标量子查询
         avg = sa.select(sa.func.avg(Item.amt)).scalar_subquery()
         got = rows(db, sa.select(Item.name).where(Item.amt > avg).order_by(Item.id))
         assert [r["name"] for r in got] == ["c"]
         # 日期参数（原先是 isoformat 的 T，SQLite 会漏边界行）
-        got = rows(db, sa.select(Item.name).where(Item.hired >= datetime.datetime(2026, 4, 1, 9, 0)))
+        got = rows(
+            db,
+            sa.select(Item.name).where(
+                Item.hired >= datetime.datetime(2026, 4, 1, 9, 0)
+            ),
+        )
         assert [r["name"] for r in got] == ["b", "c"]
         # 定点数参数
         got = rows(db, sa.select(Item.name).where(Item.amt > decimal.Decimal("20.10")))
@@ -159,17 +189,26 @@ def test_write_matrix(env: t.Any, backend: str) -> None:
     app, db, (_, Item) = env
     with app.app_context():
         # 单行 insert：Python 侧默认值要补上
-        assert db.execute(sa.insert(Item).values(name="w1", amt=decimal.Decimal("1.25"))) == 1
+        assert (
+            db.execute(sa.insert(Item).values(name="w1", amt=decimal.Decimal("1.25")))
+            == 1
+        )
         # 模板 + 参数
-        assert db.execute(sa.insert(Item), {"name": "w2", "amt": decimal.Decimal("2.50")}) == 1
+        assert (
+            db.execute(sa.insert(Item), {"name": "w2", "amt": decimal.Decimal("2.50")})
+            == 1
+        )
         # 批量
-        assert db.execute_many(
-            sa.insert(Item),
-            [
-                {"name": "w3", "amt": decimal.Decimal("3.75")},
-                {"name": "w4", "amt": decimal.Decimal("4.00")},
-            ],
-        ) == 2
+        assert (
+            db.execute_many(
+                sa.insert(Item),
+                [
+                    {"name": "w3", "amt": decimal.Decimal("3.75")},
+                    {"name": "w4", "amt": decimal.Decimal("4.00")},
+                ],
+            )
+            == 2
+        )
         got = rows(
             db,
             sa.select(Item.name, Item.note, Item.seq)
@@ -184,15 +223,33 @@ def test_write_matrix(env: t.Any, backend: str) -> None:
         ]
 
         # update / delete
-        assert db.execute(sa.update(Item).where(Item.name == "w1").values(amt=decimal.Decimal("9.99"))) == 1
+        assert (
+            db.execute(
+                sa.update(Item)
+                .where(Item.name == "w1")
+                .values(amt=decimal.Decimal("9.99"))
+            )
+            == 1
+        )
         assert db.execute(sa.delete(Item).where(Item.name == "w4")) == 1
         got = rows(db, sa.select(Item.amt).where(Item.name == "w1"))
         assert got == [{"amt": decimal.Decimal("9.99")}] or got == [{"amt": 9.99}]
 
         # update_many 走命名绑定
-        stmt = sa.update(Item).where(Item.name == sa.bindparam("nm")).values(seq=sa.bindparam("sq"))
-        assert db.execute_many(stmt, [{"nm": "w2", "sq": 21}, {"nm": "w3", "sq": 22}]) == 2
-        got = rows(db, sa.select(Item.name, Item.seq).where(Item.name.in_(["w2", "w3"])).order_by(Item.name))
+        stmt = (
+            sa.update(Item)
+            .where(Item.name == sa.bindparam("nm"))
+            .values(seq=sa.bindparam("sq"))
+        )
+        assert (
+            db.execute_many(stmt, [{"nm": "w2", "sq": 21}, {"nm": "w3", "sq": 22}]) == 2
+        )
+        got = rows(
+            db,
+            sa.select(Item.name, Item.seq)
+            .where(Item.name.in_(["w2", "w3"]))
+            .order_by(Item.name),
+        )
         assert got == [{"name": "w2", "seq": 21}, {"name": "w3", "seq": 22}]
 
 
@@ -200,7 +257,7 @@ def test_unique_violation_rolls_back_whole_batch(env: t.Any, backend: str) -> No
     app, db, (_, Item) = env
     with app.app_context():
         before = db.query_count(sa.select(Item.id))
-        with pytest.raises(Exception):
+        with pytest.raises(RuntimeError):  # 唯一键冲突，方言各自报各自的文案
             db.execute_many(
                 sa.insert(Item),
                 [{"name": "dup1"}, {"name": "a"}],  # a 已存在
