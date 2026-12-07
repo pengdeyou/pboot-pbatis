@@ -11,7 +11,7 @@ pboot-pbatis can set up its session to track inserts, updates, and deletes for
 models, then send a Blinker signal with a list of these changes either before or during
 calls to ``session.flush()`` and ``session.commit()``.
 
-To enable this feature, set :data:`.SQLALCHEMY_TRACK_MODIFICATIONS` in the Pboot app
+To enable this feature, set :data:`.PBATIS_TRACK_MODIFICATIONS` in the Pboot app
 config. Then add a listener to :data:`.models_committed` (emitted after the commit) or
 :data:`.before_models_committed` (emitted before the commit).
 

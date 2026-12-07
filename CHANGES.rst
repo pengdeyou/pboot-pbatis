@@ -1,6 +1,19 @@
 变更记录
 ==========
 
+Version 1.6.1
+-------------
+
+- **修文档里的配置键**：``docs/config.rst``、``binds.rst``、``quickstart.rst``、
+  ``record-queries.rst``、``track-modifications.rst`` 里还写着 ``SQLALCHEMY_*``——
+  这些键在代码里根本不存在（实现只读 ``PBATIS_*``），照着抄会得到
+  「Either 'PBATIS_DATABASE_URI' or 'PBATIS_BINDS' must be set」。
+- ``docs/config.rst`` 补上 ``PBATIS_FAST_POOL`` / ``PBATIS_FAST_POOL_SIZE`` /
+  ``PBATIS_ARROW`` 三个键，开头写明应用必须 ``Pboot(..., flask_context=True)``，
+  末尾新增「Upgrading an Older Configuration」：旧键对照表、静默忽略后的报错原文、
+  ``fast`` 额外依赖、内存库走不了快通道。
+- ``docs/quickstart.rst`` 的示例补上 ``flask_context=True``。
+
 Version 1.6.0
 -------------
 

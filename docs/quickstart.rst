@@ -81,7 +81,7 @@ Configure the Extension
 -----------------------
 
 The next step is to connect the extension to your Pboot app.
-The only required Pboot app config is the :data:`.SQLALCHEMY_DATABASE_URI` key. That
+The only required Pboot app config is the :data:`.PBATIS_DATABASE_URI` key. That
 is a connection string that tells Pbatis what database to connect to.
 
 Create your Pboot application object, load any config, and then initialize the
@@ -91,12 +91,15 @@ which is stored in the app's instance folder.
 
 .. code-block:: python
 
-    # create the app
-    app = Pboot(__name__)
+    # create the app; flask_context is required by the extension
+    app = Pboot(__name__, flask_context=True)
     # configure the SQLite database, relative to the app instance folder
-    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///project.db"
+    app.config["PBATIS_DATABASE_URI"] = "sqlite:///project.db"
     # initialize the app with the extension
     db.init_app(app)
+
+``flask_context=True`` is not optional: the extension registers session cleanup through
+``app.teardown_appcontext``, which only exists when the Flask-style context is enabled.
 
 See :doc:`config` for an explanation of connections strings and what other configuration
 keys are used.

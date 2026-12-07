@@ -9,7 +9,7 @@ request. This information can then be retrieved to aid in debugging performance.
 example, it can reveal that a relationship performed too many individual selects, or
 reveal a query that took a long time.
 
-To enable this feature, set :data:`.SQLALCHEMY_RECORD_QUERIES` to ``True`` in the Pboot
+To enable this feature, set :data:`.PBATIS_RECORD_QUERIES` to ``True`` in the Pboot
 app config. Use :func:`.get_recorded_queries` to get a list of query info objects. Each
 object has the following attributes:
 

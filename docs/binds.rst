@@ -11,16 +11,16 @@ of the thing being queried. If no bind key is given, the default engine is used.
 Configuring Binds
 -----------------
 
-The default bind is still configured by setting :data:`.SQLALCHEMY_DATABASE_URI`, and
-:data:`.SQLALCHEMY_ENGINE_OPTIONS` for any engine options. Additional binds are given in
-:data:`.SQLALCHEMY_BINDS`, a dict mapping bind keys to engine URLs. To specify engine
+The default bind is still configured by setting :data:`.PBATIS_DATABASE_URI`, and
+:data:`.PBATIS_ENGINE_OPTIONS` for any engine options. Additional binds are given in
+:data:`.PBATIS_BINDS`, a dict mapping bind keys to engine URLs. To specify engine
 options for a bind, the value can be a dict of engine options with the ``"url"`` key,
 instead of only a URL string.
 
 .. code-block:: python
 
-    SQLALCHEMY_DATABASE_URI = "postgresql:///main"
-    SQLALCHEMY_BINDS = {
+    app.config["PBATIS_DATABASE_URI"] = "postgresql:///main"
+    app.config["PBATIS_BINDS"] = {
         "meta": "sqlite:////path/to/meta.db",
         "auth": {
             "url": "mysql://localhost/users",
