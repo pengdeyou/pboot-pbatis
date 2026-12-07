@@ -1,6 +1,25 @@
 变更记录
 ==========
 
+Version 1.3.0
+-------------
+
+- 新增**编译桥**：``db.query_json`` / ``db.query_arrow`` / ``db.rows_response``
+  现在直接吃 ORM 语句（``select(...)``），会在 Python 侧编成「SQL + 位置参数」再走
+  同一条快通道，Rust 不用改。``PBATIS_ARROW`` 对语句一样生效。
+- 编译结果按语句结构缓存（键里带 ``IN`` 的元素个数），命中后不再编译，只按占位符
+  顺序取新值；建配方时用编译器自己的参数校验一遍，对不上就退回现编现用。
+  ``.params(...)`` 这类显式补值的语句不改结果，只是不缓存。
+- 支持范围是「能编成单条 SELECT」的那部分：``where`` / ``join`` / ``order_by`` /
+  ``limit`` / ``offset`` / ``group_by`` / ``having`` / ``distinct`` / 子查询 /
+  ``union`` / ``in_``。关系装配、身份映射、``TypeDecorator``、ORM 事件与写操作不走。
+- 方言占位符：SQLite / MySQL 用 ``?``，PostgreSQL 用 ``$1, $2 …``（asyncpg 的编译器
+  生成，但去掉类型 cast，交给服务端按列推断）。ClickHouse 只认 ``{name:Type}``，
+  这一版直接 ``NotImplementedError``。
+- 传语句时不能再传 ``params``（值写在表达式里），误传会明确 ``TypeError``。
+- ``fast`` 额外依赖下限提到 ``pbatis-core>=0.9.3``：日期与定点数参数、PostgreSQL 的
+  ``numeric`` 直绑都在那个版本里。
+
 Version 1.2.0
 -------------
 

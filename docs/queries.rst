@@ -143,6 +143,55 @@ SQL 和参数，它把结果直接写成 JSON bytes，Python 这边不建 ``Row`
 ``db.query_json(sql, pool=False)``。小查询实测 P50：SQLite 425 µs → 60 µs、
 PostgreSQL 57 ms → 10 ms、MySQL 38 ms → 6 ms。
 
+ORM 语句直接进快通道（编译桥）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+快通道的入口原本只认 SQL 字符串——Rust 那边的边界就是「SQL + 参数」。想让
+``select(...)`` 也走这条路，就多了一步「把语句编成 SQL 和位置参数」，这步在
+Python 侧做，Rust 一行不用改：
+
+.. code-block:: python
+
+    from pbatis import select
+
+    @app.get("/todos")
+    def todos():
+        return db.rows_response(
+            select(Todo.id, Todo.title).where(Todo.done == 0).order_by(Todo.id).limit(50)
+        )
+
+``db.query_json`` / ``db.query_arrow`` / ``db.rows_response`` 都直接吃语句，配置
+``PBATIS_ARROW`` 照旧生效——也就是说同一份 ORM 写法，出 JSON 还是出 Arrow 还是由
+配置决定。
+
+编译结果按**语句结构**缓存（键里带上 ``IN`` 的元素个数，因为 SQL 文本随长度变）。
+缓存命中后不再编译，只是从语句的 bind 上把新值按占位符顺序排一遍；建配方时会拿
+编译器自己给的参数对一次，对不上一律退回现编现用——正确优先，宁慢不错。
+
+不缓存的情况：``.params(...)`` 显式补值的语句、含不可哈希元素的语句，都会自动走
+「每次现编」，结果一样，只是少了那点加速。
+
+能走这条路的范围就是「能编成单条 SELECT 的那部分」：``where`` / ``join`` /
+``order_by`` / ``limit`` + ``offset`` / ``group_by`` / ``having`` / ``distinct`` /
+子查询 / ``union`` / ``in_`` 都可以。走不了的是只有 session 才做的事——关系装配
+（``selectinload`` 这类）、身份映射、``TypeDecorator``、ORM 事件，以及写操作（写请
+用 ``db.execute`` / ``db.transaction``）。
+
+参数类型照常传：``datetime`` / ``date`` / ``time`` / ``Decimal`` / ``UUID`` 都可以
+直接放进表达式，绑定层会转成文本、由方言按列类型解析；PostgreSQL 的 ``numeric``
+（金额）也支持 ``int`` / ``float`` / ``Decimal`` 直绑，不必再在 SQL 里写
+``$1::text::numeric``。
+
+方言与占位符：SQLite 和 MySQL 用 ``?``，PostgreSQL 用 ``$1, $2 …``（借 asyncpg 的
+编译器生成，但去掉了它的类型 cast，让服务端按列推断，避免把 BIGINT 的值悄悄窄化成
+32 位）。ClickHouse 只认 ``{name:Type}`` 命名参数、类型得由调用方给，这一版直接报
+``NotImplementedError``，请照旧写 SQL 字符串并用 dict 传参。
+
+实测（SQLite，3 列，``db.session`` + ``json.dumps`` 对比 ``db.query_json(select(...))``）：
+单行 0.58 ms → 0.39 ms；万行 139 ms → 8.7 ms。语句构造本身约 180 µs、首次编译约
+0.6 ms，都在缓存与构造之外一次付清；万行规模下这几十微秒在噪声里，单行查询省下的
+主要是对象映射和序列化那一段。
+
 列式出口（Arrow）
 ~~~~~~~~~~~~~~~~~
 

@@ -9,6 +9,11 @@ JSON bytes 返回。
 :func:`json_response` 给一个已经能直接返回的响应对象（走 RSGI 的
 ``response_json`` 终态，content-length 由服务端补）。
 
+入口既吃 SQL 字符串，也吃 ORM 语句：``select(...)`` 会先在 Python 侧编成
+「一条 SQL + 位置参数」（见 :mod:`pboot.pbatis.sqlcompile`，带编译缓存），再走同一条
+路。关系装配、身份映射、TypeDecorator、事件这些只有 session 才做的事不在其中——
+编译桥只保证「能编成单条 SELECT」的那部分。
+
 写与事务：
 
 * :func:`execute` 发单条写语句，返回影响行数；
@@ -34,6 +39,8 @@ import threading
 import typing as t
 
 from .extension import Pbatis
+from .sqlcompile import compile_statement
+from .sqlcompile import Statement
 
 __all__ = [
     "native_available",
@@ -78,6 +85,15 @@ def _core() -> t.Any:
     return core
 
 
+def _split(
+    db: Pbatis, sql: str | Statement, params: t.Any, bind_key: str | None
+) -> tuple[str, t.Any]:
+    """SQL 字符串原样用；ORM 语句先编成「SQL + 位置参数」。"""
+    if isinstance(sql, str):
+        return sql, params
+    return compile_statement(_dialect_of(db, bind_key), sql, params)
+
+
 #: 池按 (dsn, readonly, max_size) 缓存；读写各一只，进程内共享，
 #: fork 后由扩展自己清空连接。
 _POOLS: dict[tuple[str, bool, int], t.Any] = {}
@@ -119,7 +135,7 @@ def close_pools() -> None:
 
 def query_json(
     db: Pbatis,
-    sql: str,
+    sql: str | Statement,
     params: t.Any = None,
     *,
     bind_key: str | None = None,
@@ -129,9 +145,13 @@ def query_json(
 ) -> bytes:
     """执行只读查询，返回 JSON bytes（``fmt="ndjson"`` 时每行一个对象）。
 
+    ``sql`` 可以是 SQL 字符串，也可以是 ``select(...)`` 这类 ORM 语句——后者会先编译
+    成 SQL 和位置参数，编译结果按语句结构缓存，重复调用不再编译。
+
     默认走连接池：同一 dsn 的连接复用，小查询省掉每次建连的开销。
     ``pool=False`` 或配置 ``PBATIS_FAST_POOL = False`` 时，一次查询一条连接。
     """
+    sql, params = _split(db, sql, params, bind_key)
     dsn = _dsn_of(db.engines[bind_key])
     pooled, size = _pool_settings()
     if pool is not None:
@@ -147,13 +167,14 @@ def query_json(
 
 def query_count(
     db: Pbatis,
-    sql: str,
+    sql: str | Statement,
     params: t.Any = None,
     *,
     bind_key: str | None = None,
     readonly: bool = True,
 ) -> int:
     """只要行数，不把结果带回 Python。走同一条池。"""
+    sql, params = _split(db, sql, params, bind_key)
     dsn = _dsn_of(db.engines[bind_key])
     pooled, size = _pool_settings()
     if pooled:
@@ -269,7 +290,7 @@ class _Tx:
 
 def json_response(
     db: Pbatis,
-    sql: str,
+    sql: str | Statement,
     params: t.Any = None,
     *,
     bind_key: str | None = None,
@@ -393,7 +414,7 @@ def _dialect_of(db: Pbatis, bind_key: str | None) -> str:
 
 def rows_response(
     db: Pbatis,
-    sql: str,
+    sql: str | Statement,
     params: t.Any = None,
     *,
     bind_key: str | None = None,
@@ -415,7 +436,14 @@ def rows_response(
         @app.get("/rows/debug")
         def rows_json():          # ?format=json 这种由视图自己接
             return db.rows_response(sql, fmt=request.args.get("format"))
+
+    ``sql`` 也可以直接给 ORM 语句，一样吃这套配置::
+
+        @app.get("/todos")
+        def todos():
+            return db.rows_response(select(Todo).order_by(Todo.id).limit(50))
     """
+    sql, params = _split(db, sql, params, bind_key)
     dialect = _dialect_of(db, bind_key)
     chosen = _pick_fmt(
         arrow_mode(bind_key=bind_key),
@@ -432,7 +460,7 @@ def rows_response(
 
 def query_arrow(
     db: Pbatis,
-    sql: str,
+    sql: str | Statement,
     params: t.Any = None,
     *,
     bind_key: str | None = None,
@@ -442,7 +470,9 @@ def query_arrow(
     """查询并返回 Arrow IPC stream bytes（列式，前端用 Arrow JS 解）。
 
     默认复用与 :func:`query_json` 同一只连接池；``pool=False`` 时一次一条连接。
+    ``sql`` 同样可以是 ORM 语句。
     """
+    sql, params = _split(db, sql, params, bind_key)
     from pbatis import core
 
     dsn = _dsn_of(db.engines[bind_key])
@@ -460,7 +490,7 @@ def query_arrow(
 
 def arrow_response(
     db: Pbatis,
-    sql: str,
+    sql: str | Statement,
     params: t.Any = None,
     *,
     bind_key: str | None = None,

@@ -27,6 +27,7 @@ from .pagination import SelectPagination
 from .query import Query
 from .session import _app_ctx_id
 from .session import Session
+from .sqlcompile import Statement
 from .table import _Table
 
 _O = t.TypeVar("_O", bound=object)  # Based on pbatis.orm._typing.py
@@ -1052,7 +1053,7 @@ class Pbatis:
 
     def query_json(
         self,
-        sql: str,
+        sql: str | Statement,
         params: t.Any = None,
         *,
         bind_key: str | None = None,
@@ -1148,7 +1149,7 @@ class Pbatis:
 
     def query_count(
         self,
-        sql: str,
+        sql: str | Statement,
         params: t.Any = None,
         *,
         bind_key: str | None = None,
@@ -1161,7 +1162,7 @@ class Pbatis:
 
     def json_response(
         self,
-        sql: str,
+        sql: str | Statement,
         params: t.Any = None,
         *,
         bind_key: str | None = None,
@@ -1186,7 +1187,7 @@ class Pbatis:
 
     def rows_response(
         self,
-        sql: str,
+        sql: str | Statement,
         params: t.Any = None,
         *,
         bind_key: str | None = None,
@@ -1221,7 +1222,7 @@ class Pbatis:
 
     def query_arrow(
         self,
-        sql: str,
+        sql: str | Statement,
         params: t.Any = None,
         *,
         bind_key: str | None = None,
@@ -1252,7 +1253,7 @@ class Pbatis:
 
     def arrow_response(
         self,
-        sql: str,
+        sql: str | Statement,
         params: t.Any = None,
         *,
         bind_key: str | None = None,
