@@ -8,7 +8,7 @@ import pytest
 
 from pboot.pbatis import dto
 from pboot.pbatis import Pbatis
-from pboot.pbatis.stream import map_rows
+from pboot.pbatis.dto import map_rows
 
 
 @dto
@@ -36,13 +36,15 @@ def test_dto_has_slots_and_no_dict() -> None:
 
 
 def test_dto_to_dict_and_keys() -> None:
+    # to_dict / keys / from_rows 是装饰器动态挂上去的，dataclass_transform
+    # 只描述构造签名，这三处得单独放过
     row = Row(2, "b")
-    assert row.to_dict() == {"id": 2, "title": "b"}
-    assert Row.keys() == ("id", "title")
+    assert row.to_dict() == {"id": 2, "title": "b"}  # type: ignore[attr-defined]
+    assert Row.keys() == ("id", "title")  # type: ignore[attr-defined]
 
 
 def test_dto_from_rows() -> None:
-    rows = Row.from_rows([(1, "a"), (2, "b")])
+    rows = Row.from_rows([(1, "a"), (2, "b")])  # type: ignore[attr-defined]
     assert [(r.id, r.title) for r in rows] == [(1, "a"), (2, "b")]
 
 
@@ -113,7 +115,7 @@ def test_stream_batches_and_counts(app: t.Any, db: Pbatis, Todo: t.Any) -> None:
         db.session.add_all([Todo(title=x) for x in _titles(10)])
         db.session.commit()
 
-        batches = list(db.stream(sa.select(Todo.id, Todo.title), batch=4))
+        batches: list[t.Any] = list(db.stream(sa.select(Todo.id, Todo.title), batch=4))
         assert [len(b) for b in batches] == [4, 4, 2]
         assert len(batches[0][0]) == 2
 

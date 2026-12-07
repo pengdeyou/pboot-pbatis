@@ -1,6 +1,16 @@
 变更记录
 ==========
 
+Version 1.1.3
+-------------
+
+- 依赖下限提到 ``pbatis>=1.2.7``：上游给 ``@dto`` 补了 ``@dataclass_transform``，
+  又修掉 ``map_rows`` 类型变量绑错 ``DTO`` 的问题，pboot-pbatis 的测试才可能通过
+  类型检查。
+- mypy 范围回到 ``src`` + ``tests``（33 个文件零报错）。测试里只剩三处
+  ``to_dict`` / ``keys`` / ``from_rows`` 的 ``# type: ignore[attr-defined]``——
+  那几个方法是装饰器运行时挂上去的，类型系统描述不了。
+
 Version 1.1.2
 -------------
 

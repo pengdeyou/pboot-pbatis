@@ -278,7 +278,7 @@ def test_model_repr(db: Pbatis) -> None:
 
 @pytest.mark.usefixtures("app_ctx")
 def test_too_many_bases(app: Pboot) -> None:
-    class Base(sa_orm.DeclarativeBase, sa_orm.DeclarativeBaseNoMeta):  # type: ignore[misc]
+    class Base(sa_orm.DeclarativeBase, sa_orm.DeclarativeBaseNoMeta):
         pass
 
     with pytest.raises(ValueError):

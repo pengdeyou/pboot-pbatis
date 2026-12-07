@@ -100,7 +100,8 @@ def test_json_response_is_fast_path(file_app: Pboot, file_db: Pbatis) -> None:
             (b"content-length", b"%d" % len(response.body)),
             (b"content-type", b"application/json"),
         ]
-        assert json.loads(response.body) == [{"id": 1}]
+        # body 的类型是 bytes | memoryview
+        assert json.loads(bytes(response.body)) == [{"id": 1}]
 
 
 def test_memory_db_refused(file_app: Pboot) -> None:
